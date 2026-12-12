@@ -1,4 +1,5 @@
 const { setup, prepare } = require("./plans.cjs");
+const { gatherNode } = require("./gather.cjs");
 function crop(frame, box) {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
   if (
@@ -262,7 +263,7 @@ async function locate(c, host, io) {
   host.freeze(true);
   try {
     const frame = host.getFrame(true);
-    const main = await v.popup.isInMainAsync(host);
+    const main = (await v.popup.isInMainAsync(host)) && !(await v.popup.isDialogOpenedAsync(host));
     const pos = main ? await v.api.getMapXYAsync(host, 160) : null;
     const m = pos?.isSuccess && v.maps.mapData[pos.map];
     const ok = !!m && pos.x >= 0 && pos.x < m.width && pos.y >= 0 && pos.y < m.height;
@@ -335,6 +336,108 @@ async function world(c, host, action) {
   if (await v.popup.isInWorldMapAsync(host)) await v.popup.closeWorldMapAsync(host);
   if (!(await v.popup.isInMainAsync(host))) throw Error("尚未返回主界面");
 }
+async function executePoint(c, exec, host, io) {
+  const v = c.v6;
+  // Some shute executors return true even after a failed resource lookup.
+  // Remember that result without interrupting dialog closure or the return
+  // trip from 八角莲. Never apply these checks to navigation or cleanup.
+  const restore = [];
+  let skipped;
+  function skip(message) {
+    skipped ??= new v.error.ActionDisabled(message);
+    return skipped;
+  }
+  function observe(target, key, onResult) {
+    const original = target[key];
+    const own = Object.hasOwn(target, key);
+    target[key] = async function (...args) {
+      const value = await original.apply(this, args);
+      onResult(value, ...args);
+      return value;
+    };
+    restore.push(() => {
+      if (own) target[key] = original;
+      else delete target[key];
+    });
+  }
+  try {
+    observe(exec, "doExecuteAsync", (result) => {
+      if (result === false) throw Error("动作未确认成功");
+    });
+    if (exec.action.name === "采集") {
+      const original = v.motion.gatherAsync;
+      v.motion.gatherAsync = async function (...args) {
+        // Keep shute's resource-specific routing. Only its ordinary timed
+        // harvest is replaced with a one-tap action and progress checks.
+        if (args[1] !== 1 || !args[2]) {
+          // Special flowers use a dialogue instead of the stock panel.
+          // shute's default search also includes slot three, where a puppet can sit.
+          const open = v.popup.openObjectDialogAsync;
+          v.popup.openObjectDialogAsync = (client, _, ...options) =>
+            open.call(v.popup, client, c.右侧.图标2, ...options);
+          try {
+            return await original.apply(this, args);
+          } finally {
+            v.popup.openObjectDialogAsync = open;
+          }
+        }
+        try {
+          return await gatherNode(c, host, exec.action, io.log);
+        } catch (error) {
+          if (!(error instanceof v.error.ActionDisabled)) throw error;
+          skipped ??= error;
+          return false;
+        }
+      };
+      restore.push(() => {
+        v.motion.gatherAsync = original;
+      });
+    }
+    observe(v.motion, "gatherAsync", (result) => {
+      if (result === false) skip("未确认采集完成，已跳过该点位");
+    });
+    observe(v.motion, "netFishAsync", (result) => {
+      if (result === false) skip("未识别到打捞目标，已跳过该点位");
+    });
+    if (exec instanceof v.executor.搜索)
+      observe(v.popup, "openBuildingDialogAsync", (result) => {
+        // The original search would still look for and click a button.
+        if (result === false) throw skip("未识别到目标建筑，已取消搜索");
+      });
+    observe(v.api, "clickButtonAndCheckAsync", (result, _, button, label) => {
+      if (result === false && ["采集按钮", "搜索按钮", "打捞", "洒下鱼饵", "泡温泉"].includes(label))
+        skip("未确认“" + label + "”点击生效，已跳过该点位");
+    });
+    let missingFlute = false;
+    if (exec instanceof v.executor.泡温泉)
+      observe(v.popup, "searchPackageAsync", (result, _, item) => {
+        if (item === "吹笛" && !result?.isSuccess) missingFlute = true;
+      });
+    // Failed faction attempts are retried internally. Count successful
+    // hand-ins only after the executor has exhausted its own retry loop.
+    const faction = exec instanceof v.executor.拘魂阁 || exec instanceof v.executor.六扇门;
+    let completed = 0;
+    if (faction)
+      observe(exec, "executeCircleAsync", (result) => {
+        if (result === true) completed++;
+      });
+    if ((await exec.executeAsync(host)) === false) throw Error("动作未确认成功");
+    host.assertHealthy();
+    if (faction && completed < 3) skip("仅确认交差 " + completed + "/3 次，本项未完成");
+    if (missingFlute) {
+      if (await v.popup.isPackageOpenedAsync(host)) {
+        await v.popup.closePackageDialogAsync(host);
+        if (await v.popup.isPackageOpenedAsync(host)) throw Error("请手动关闭包袱");
+      }
+      skip("未在包袱中识别到吹笛道具，请检查长白山宝藏前置任务");
+    }
+  } catch (error) {
+    if (!skipped || error !== skipped) throw error;
+  } finally {
+    for (const reset of restore) reset();
+  }
+  return skipped;
+}
 async function perform(c, host, a, io) {
   const v = c.v6;
   const pos = await stable(c, host, io);
@@ -355,31 +458,28 @@ async function perform(c, host, a, io) {
     else throw Error("无法识别时辰，请检查右侧时辰显示");
   }
   const exec = v.executor.get(a);
-  let alreadyDone;
+  let skipped;
   try {
     if ((await exec.beginAsync(host)) === false) throw Error("未满足执行条件");
     host.assertHealthy();
-    let outcome;
-    const execute = exec.doExecuteAsync.bind(exec);
-    exec.doExecuteAsync = async (...args) => (outcome = await execute(...args));
-    if ((await exec.executeAsync(host)) === false || outcome === false) throw Error("动作未确认成功");
+    skipped = await executePoint(c, exec, host, io);
   } catch (error) {
     if (!(error instanceof v.error.ActionCompleted)) throw error;
-    alreadyDone = error;
+    skipped = error;
   }
   host.assertHealthy();
   if ((await exec.completeAsync(host, a)) === false) throw Error("未完成收尾");
   host.assertHealthy();
-  // ActionCompleted also needs the usual jump and formation restoration.
-  // A previously completed action must not start a fresh cooldown.
+  // Restore jump and formation even for previously completed or missed
+  // points, but do not start a fresh cooldown for either case.
   const cd = a.cd;
   try {
-    if (alreadyDone && cd) a.cd = "";
+    if (skipped && cd) a.cd = "";
     await exec.endAsync(host, a);
   } finally {
-    if (alreadyDone && cd) a.cd = cd;
+    if (skipped && cd) a.cd = cd;
   }
-  if (alreadyDone) throw alreadyDone;
+  if (skipped) throw skipped;
   return "执行流程已结束";
 }
 async function run(io) {
@@ -422,7 +522,8 @@ async function run(io) {
         name,
         index,
         total: actions.length,
-        point: a.map === "原地" ? "原地" : [a.map, a.x, a.y].join(" "),
+        point:
+          a.map === "原地" ? "原地" : [a.map, a.x, a.y, ...(name === "采集" ? [a.objectName] : [])].join(" "),
       });
       try {
         const msg = await perform(c, host, a, io);
@@ -440,7 +541,8 @@ async function run(io) {
           skipped++;
           if (!err.retryOnResume)
             io.emit({ type: "checkpoint", name, checkpoint: skippedPoint, id: a.id, cd: 0 });
-          io.log(name + " · " + (err.message || "已跳过"));
+          const reason = (err.message || "").replace(/^无法执行的任务[:：]\s*/, "");
+          io.log(name + " · 已跳过" + (reason ? " · " + reason : ""));
         } else throw err;
       }
     }

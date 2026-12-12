@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>烟雨行记</title>
+  <defs>
+    <linearGradient id="lake" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#509786"/>
+      <stop offset="0.52" stop-color="#286B62"/>
+      <stop offset="1" stop-color="#153F3E"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#lake)" d="M68 8H188C226 8 248 30 248 68V188C248 226 226 248 188 248H68C30 248 8 226 8 188V68C8 30 30 8 68 8Z"/>
+  <path fill="#FFC38E" d="M192 68A23 23 0 1 1 146 68A23 23 0 1 1 192 68Z"/>
+  <path fill="#92BDB0" d="M28 151L58 107Q63 100 71 105L99 127L130 112L149 121L181 100Q188 95 195 103L229 148Z"/>
+  <path fill="#F8FCF4" d="M26 155C49 137 67 107 88 74Q98 58 109 74L147 123Q152 129 159 124L178 111Q184 107 191 114L229 150C198 148 161 148 136 153C108 159 115 164 144 168C188 175 194 195 140 218C165 197 157 191 121 185C82 178 75 163 105 151C77 149 48 156 26 155Z"/>
+  <path fill="#337568" d="M53 144Q75 124 98 83L92 109L104 106L88 127L90 119Q73 137 53 144Z"/>
+  <path fill="#BBDBCC" d="M146 142Q164 135 183 117L177 133L195 139Z"/>
+  <path fill="#A5CCBB" d="M38 169Q60 165 78 168L66 172ZM170 161Q200 157 223 161L198 165ZM72 194Q102 189 127 196L103 198Z"/>
+</svg>

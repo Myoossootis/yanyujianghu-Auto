@@ -7,11 +7,110 @@ const { Device } = require("../app/adb.cjs");
 const local = fs.existsSync(require("../app/shute.cjs").sourcePath) ? test : test.skip;
 const morning = new Date(2026, 11, 12, 8, 0, 10);
 
+test("only new profiles start with automatic DPI and the suggested gathering route disabled", () => {
+  const state = initial();
+  const p = state.profiles[0];
+  assert.equal(p.dpi, 0);
+  assert.deepEqual(p.queue, [
+    { name: "定位检查", enabled: true },
+    { name: "采集", enabled: false, selected: { 30: 1, 29: 1 }, order: [30, 29] },
+    { name: "世界地图巡检", enabled: false },
+  ]);
+  const legacy = [
+    { name: "收取资源", enabled: true },
+    { name: "采集", selected: { 1: 1, 18: 1 } },
+    { name: "南阳药铺", enabled: false },
+  ];
+  for (const [id, dpi] of [
+    [2, undefined],
+    [3, null],
+    [4, 320],
+  ]) {
+    const plan = { ...p, id, dpi, queue: structuredClone(legacy) };
+    if (dpi === undefined) delete plan.dpi;
+    state.profiles.push(plan);
+  }
+  migrate(state);
+  assert.deepEqual(
+    state.profiles.map((plan) => plan.dpi),
+    [0, 240, 240, 320],
+  );
+  for (const plan of state.profiles.slice(1)) assert.deepEqual(plan.queue, legacy);
+});
+
+test("automatic and fixed DPI settings cannot share checkpoints or scheduled consent", () => {
+  for (const dpi of [0, 240, 320]) {
+    const state = initial();
+    const p = state.profiles[0];
+    p.dpi = dpi;
+    beginRun(state, "start", p);
+    for (const next of [0, 240, 320, null, undefined]) {
+      const changed = { ...p, dpi: next, scheduled: true };
+      const resume = () => beginRun(state, "resume", changed);
+      const schedule = () => nextSettings(state, { active: 1, profiles: [changed] });
+      if (dpi === (next ?? 240)) {
+        assert.deepEqual(resume(), []);
+        assert.doesNotThrow(schedule);
+      } else {
+        assert.throws(resume, /配置已更改/);
+        assert.throws(schedule, /定时/);
+      }
+    }
+  }
+});
+
+test("legacy gathering checkpoints use numeric order and reject reordered routes", () => {
+  const state = initial();
+  const p = state.profiles[0];
+  const task = { name: "采集", selected: { 30: 1, 2: 1, 11: 1 } };
+  p.queue = [task];
+  p.dpi = 240;
+  const key = JSON.stringify([
+    p.port,
+    p.role,
+    p.id,
+    p.queue,
+    p.guild,
+    false,
+    "",
+    false,
+    false,
+    false,
+    null,
+    p.channel,
+  ]);
+  state.checkpoints[p.id] = { key, points: ["采集/已完成点位"] };
+  for (const order of [[2, 11, 30], [2, 2, 99, 11], [2], []]) {
+    const edited = { ...p, queue: [{ ...task, order }], scheduled: true };
+    assert.deepEqual(beginRun(state, "resume", edited), ["采集/已完成点位"]);
+    assert.doesNotThrow(() => nextSettings(state, { active: 1, profiles: [edited] }));
+  }
+  const reversed = { ...p, queue: [{ ...task, order: [30, 11, 2] }], scheduled: true };
+  assert.throws(() => beginRun(state, "resume", reversed), /配置已更改/);
+  assert.throws(() => nextSettings(state, { active: 1, profiles: [reversed] }), /定时/);
+  assert(!Object.hasOwn(task, "order"));
+  assert.equal(state.checkpoints[p.id].key, key);
+});
+
+test("a new reverse route cannot resume with the same points in the implicit order", () => {
+  const state = initial();
+  const p = state.profiles[0];
+  p.queue[1].enabled = true;
+  beginRun(state, "start", p);
+  const edited = structuredClone(p);
+  delete edited.queue[1].order;
+  assert.throws(() => beginRun(state, "resume", edited), /配置已更改/);
+  edited.queue[1].order = [30, 30, 71];
+  assert.deepEqual(beginRun(state, "resume", edited), []);
+});
+
 test("TapTap defaults and the old game channel never share checkpoints or cooldowns", () => {
   const state = initial();
   const p = state.profiles[0];
   const tap = structuredClone(p);
   assert.equal(tap.channel, "TapTap");
+  delete p.dpi;
+  tap.dpi = 240;
   delete p.channel;
   delete p.port;
   state.port = 16384;
@@ -154,6 +253,7 @@ test("legacy checkpoints accept restored defaults but preserve the task order, p
 local("only the exact typed default from shute can replace an implicit task option", () => {
   const state = initial();
   const p = state.profiles[0];
+  p.dpi = 240;
   p.queue = [{ name: "厂狱" }, { name: "养鸡" }];
   beginRun(state, "start", p);
   const queue = [
@@ -266,7 +366,10 @@ test("restoring controls and saving an untouched task keeps the run resumable", 
     assert.deepEqual(resume(), []);
   }
   await change("dpi", "number", "320");
+  assert.throws(resume, /配置已更改/);
   await change("dpi", "number", "240");
+  assert.throws(resume, /配置已更改/);
+  await change("dpi", "number", "0");
   await change("jump", "select-one", "雁行功");
   await change("jump", "select-one", "不使用轻功");
   await ui.action("edit:0");

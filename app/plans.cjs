@@ -1,6 +1,12 @@
 const { load } = require("./shute.cjs");
 const { gamePackage } = require("./adb.cjs");
 const special = ["定位检查", "世界地图巡检"];
+const descriptions = {
+  采集: "按所选顺序步行到各资源点，逐点采集药材、纤维、矿石和木材。",
+  收取资源: "使用已放置的傀儡收取资源，默认关闭。领取前后需手动确认。",
+  购物: "在任务设置中选择商店、商品和数量，每笔购买前手动确认。",
+  宰杀: "在任务设置中选择猪、牛、羊的点位，优先使用“庖丁解牛”。",
+};
 function setup(host, profile = {}, log) {
   const c = load(host, log),
     { v6: v } = c;
@@ -95,7 +101,7 @@ function catalog(c) {
     const entry = {
       name,
       group: groupOf(j),
-      desc: j.desc,
+      desc: descriptions[name] ?? j.desc,
       map: j.map || "多地",
       x: j.x,
       y: j.y,
@@ -134,6 +140,31 @@ function catalog(c) {
     jumps: Object.keys(v.jump.jumpInfoDic).filter((x) => x !== "无法识别"),
   };
 }
+function gatherRoute(actions, points, task) {
+  // shute expands in map order. Identify each generated action by its actual
+  // resource, since neither the material nor the coordinates alone are unique.
+  const key = (map, site, item) => JSON.stringify([map, site, item]);
+  const selected = new Map();
+  for (const index of Object.keys(task.selected)) {
+    const { map, site, item } = points[index];
+    selected.set(key(map, site, item), Number(index));
+  }
+  if (actions.length !== Object.keys(task.selected).length) throw Error("采集 · 生成的点位数量与选择不符");
+  const remaining = new Map();
+  for (const action of actions) {
+    const index = selected.get(key(action.map, action.x + "_" + action.y, action.objectName));
+    if (index === undefined || remaining.has(index)) throw Error("采集 · 生成的资源点与选择不符");
+    remaining.set(index, action);
+  }
+  if (!Array.isArray(task.order)) return actions;
+  const route = [];
+  for (const index of task.order) {
+    if (!remaining.has(index)) continue;
+    route.push(remaining.get(index));
+    remaining.delete(index);
+  }
+  return [...route, ...remaining.values()];
+}
 function expand(v, def, task) {
   const name = def.name;
   if (def.reason) throw Error(name + " · " + def.reason);
@@ -146,7 +177,13 @@ function expand(v, def, task) {
     if (area) v.role.config.json[area] = {};
     for (const [index, count] of Object.entries(task.selected || {})) {
       const p = def.points[index];
-      if (!p || !Number.isInteger(count) || count < 1 || count > (p.max || 1))
+      if (
+        !/^(0|[1-9]\d*)$/.test(index) ||
+        !p ||
+        !Number.isInteger(count) ||
+        count < 1 ||
+        count > (p.max || 1)
+      )
         throw Error("无效的点位或数量");
       if (area) v.role[area.slice(1)].setValue(p.map, p.site, p.item, count);
       else chosen.add(p.actionId);
@@ -165,7 +202,7 @@ function expand(v, def, task) {
   if (name === "宰杀" && actions.length !== Object.keys(task.selected).length)
     throw Error("请检查当前门派能否执行所选点位");
   for (const a of actions) a.stage = stage;
-  return actions;
+  return name === "采集" ? gatherRoute(actions, def.points, task) : actions;
 }
 function prepare(c, profile) {
   const all = catalog(c).tasks;

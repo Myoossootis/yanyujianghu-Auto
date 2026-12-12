@@ -25,7 +25,13 @@ class Session {
   }
   async start() {
     try {
-      await this.device.check();
+      const detected = await this.device.check();
+      if (this.ended) return;
+      if (this.device instanceof Device) {
+        const dpi = this.profile.dpi || detected || 240;
+        this.profile = { ...this.profile, dpi };
+        this.emit({ type: "log", text: "已连接 MuMu · 屏幕密度 " + dpi + " DPI" });
+      }
       if (!this.ended) this.launch();
     } catch (e) {
       this.finish("failure", e.message);

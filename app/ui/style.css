@@ -545,19 +545,34 @@ header {
 }
 .library {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(244px, 1fr));
-  gap: 13px;
+  grid-template-columns: repeat(auto-fill, minmax(247px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 14px;
   align-content: start;
-  padding-right: 4px;
+  padding: 1px 9px 16px 0;
+  scrollbar-gutter: stable;
 }
 .card {
   padding: 16px;
+  min-height: 162px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   justify-content: space-between;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.card:hover {
+  border-color: #abc4b8;
+  box-shadow: 0 3px 9px #2348390b;
 }
 .card p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-bottom: auto;
   font-size: 13px;
   color: #68776e;
   overflow-wrap: anywhere;
@@ -567,12 +582,21 @@ header {
 }
 .card .link {
   font-size: 13px;
+  padding: 5px 9px;
+  background: var(--soft);
+  border-radius: 7px;
 }
 .card.chosen {
-  border-color: #a7c6b8;
+  border-color: #abc9b9;
+}
+.card.chosen .link {
+  background: transparent;
+}
+.card .link:hover {
+  background: #d6e9df;
 }
 .settings {
-  max-width: 850px;
+  max-width: 1080px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -665,6 +689,191 @@ dialog input[type="search"] {
 }
 dialog.wide {
   width: 760px;
+}
+dialog.routeModal[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(876px, 92vw);
+  height: min(628px, 90vh);
+  padding: 21px 24px;
+}
+.routeModal > .bar {
+  margin-bottom: 3px;
+}
+.routeModal h2 {
+  font-size: 18px;
+}
+.routeModal > p:not(.notice) {
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+.routeModal > .buttons {
+  margin-top: 17px;
+}
+.routeModal .buttons .plain {
+  margin-right: auto;
+}
+.routeEditor {
+  display: grid;
+  grid-template-columns: minmax(0, 1.17fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
+.routeEditor > section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.routeFilter {
+  display: grid;
+  grid-template-columns: 35% minmax(0, 1fr);
+  gap: 9px;
+  padding: 13px 14px 0;
+}
+.routeFilter :is(input, select) {
+  height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.routeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  min-height: 43px;
+  padding: 5px 9px 5px 15px;
+  border-bottom: 1px solid var(--line);
+}
+.routeHead .link {
+  font-size: 13px;
+}
+.routeHead .link:disabled {
+  color: var(--muted);
+  opacity: 0.72;
+  background: transparent;
+}
+.routeEditor .scroll {
+  flex: 1;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.routeEditor .choice {
+  padding: 9px 10px 9px 15px;
+  min-height: 42px;
+  gap: 11px;
+  border-color: #eef1ed;
+}
+.routeEditor .choice small,
+.routeStop small {
+  font-variant-numeric: tabular-nums;
+  color: #677a70;
+}
+.routeEditor .choice:hover,
+.routeStop:hover {
+  background: #f3f7f3;
+}
+.routeEditor .choice:has(:checked) {
+  background: var(--soft);
+  color: var(--green);
+}
+.routeEditor .choice:has(:checked) span {
+  font-weight: 600;
+}
+.routeEditor > section:last-child .routeHead {
+  min-height: 54px;
+  background: #f1f6f2;
+  color: #255344;
+}
+.routeEditor #routeList {
+  display: flex;
+  flex-direction: column;
+  background: #fbfcf9;
+}
+/* Let the landscape recede as the route fills the available space. */
+.routeEditor #routeList::after {
+  content: "";
+  flex: 1;
+  background: url(river.svg) right bottom / auto 115px no-repeat;
+  mask-image: linear-gradient(transparent, black);
+  opacity: 0.13;
+  pointer-events: none;
+}
+.routeStop {
+  display: flex;
+  align-items: center;
+  position: relative;
+  flex: none;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 5px 10px 15px;
+}
+.routeStop::before {
+  content: "";
+  position: absolute;
+  left: 29px;
+  inset-block: 0;
+  border-left: 1px dashed #a8c8b7;
+}
+.routeStop:first-child::before {
+  top: 50%;
+}
+.routeStop:last-child::before {
+  bottom: 50%;
+}
+.routeStop .stepNo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  background: #e2eee6;
+  color: var(--green);
+  font:
+    600 13px "Segoe UI",
+    sans-serif;
+}
+.routeStop:first-child .stepNo {
+  background: var(--green);
+  color: white;
+}
+.routeStop .details {
+  gap: 2px;
+}
+.routeStop .tools {
+  gap: 1px;
+}
+.routeStop .tools button:last-child {
+  margin-left: 6px;
+}
+.routeStop .tools button:last-child:hover,
+.routeModal .buttons .plain:hover {
+  color: var(--red);
+  background: #fbeee9;
+}
+@media (max-height: 740px) {
+  dialog.routeModal[open] {
+    padding: 16px 20px;
+  }
+  .routeModal > p:not(.notice) {
+    margin-bottom: 12px;
+  }
+  .routeModal > .buttons {
+    margin-top: 13px;
+  }
+  .routeEditor .choice {
+    min-height: 39px;
+    padding-block: 7px;
+  }
+  .routeStop {
+    min-height: 58px;
+    padding-block: 8px;
+  }
 }
 .photo {
   position: relative;

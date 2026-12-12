@@ -15,8 +15,30 @@ if (!(Test-Path $exe)) {
   }
   Rename-Item -LiteralPath "$dest/electron.exe" -NewName 'Yanyu.exe'
 }
+$project = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $entry = Join-Path $dest 'resources/app'
 New-Item -ItemType Directory -Path $entry -Force | Out-Null
-Set-Content -LiteralPath "$entry/package.json" -Encoding ascii -Value '{"name":"yanyu-journey","main":"index.cjs","version":"0.1.0"}'
+$manifest = [ordered]@{name=$project.name; main='index.cjs'; version=$project.version}
+Set-Content -LiteralPath "$entry/package.json" -Encoding ascii -Value ($manifest | ConvertTo-Json -Compress)
 Set-Content -LiteralPath "$entry/index.cjs" -Encoding ascii -Value "require('../../../app/main.cjs')"
+
+# Keep the shortcut in the project. Rebuilding after a move refreshes all
+# absolute paths without touching the user's desktop or Start menu.
+$icon = Join-Path $dest 'Yanyu.ico'
+& (Join-Path $PSScriptRoot 'build-icon.ps1') -IconPath $icon
+$link = Join-Path $root ($project.productName + '.lnk')
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $null
+try {
+  $shortcut = $shell.CreateShortcut($link)
+  $shortcut.TargetPath = $exe
+  $shortcut.WorkingDirectory = $root
+  $shortcut.IconLocation = "$icon,0"
+  $shortcut.Description = $project.productName
+  $shortcut.Save()
+} finally {
+  if ($shortcut) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+}
 Write-Output $exe
+Write-Output $link

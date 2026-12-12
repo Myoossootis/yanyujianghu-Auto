@@ -9,6 +9,7 @@ function initial() {
         id: 1,
         port: 16384,
         channel: "TapTap",
+        dpi: 0,
         name: "日常方案",
         role: "默认角色",
         guild: "无",
@@ -16,10 +17,8 @@ function initial() {
         at: "08:00",
         queue: [
           { name: "定位检查", enabled: true },
+          { name: "采集", enabled: false, selected: { 30: 1, 29: 1 }, order: [30, 29] },
           { name: "世界地图巡检", enabled: false },
-          { name: "收取资源", enabled: false },
-          { name: "采集", enabled: false, selected: {} },
-          { name: "南阳药铺", enabled: false },
         ],
       },
     ],
@@ -54,13 +53,26 @@ function taskParameter(name, value) {
 }
 function signature(port, p) {
   // Match the defaults in plans.setup, plans.expand and engine.configure.
-  const queue = p.queue.map(({ name, enabled, selected, value, ...other }) => ({
-    name,
-    enabled: enabled !== false,
-    selected: selected ?? {},
-    value: taskParameter(name, value),
-    ...other,
-  }));
+  const queue = p.queue.map(({ name, enabled, selected, value, ...other }) => {
+    if (name === "采集") {
+      // Legacy shute emits selected points in numeric catalog order. Ignore
+      // removed and duplicate entries, then append the remaining selections.
+      const points = new Set(
+        Object.keys(selected ?? {})
+          .map(Number)
+          .sort((a, b) => a - b),
+      );
+      const order = Array.isArray(other.order) ? other.order : [];
+      other.order = [...new Set([...order, ...points])].filter((index) => points.has(index));
+    }
+    return {
+      name,
+      enabled: enabled !== false,
+      selected: selected ?? {},
+      value: taskParameter(name, value),
+      ...other,
+    };
+  });
   return JSON.stringify([
     port,
     p.role,
@@ -72,7 +84,7 @@ function signature(port, p) {
     !!p.ticket,
     !!p.carter,
     !!p.key,
-    p.dpi || 240,
+    p.dpi ?? 240,
     ...(p.channel === "原脚本（yuedong）" ? [] : [p.channel]),
   ]);
 }
@@ -113,6 +125,8 @@ function migrate(state) {
   // approved on a different instance, so do not reuse its schedule blindly.
   for (const p of state.profiles) {
     p.channel ??= "原脚本（yuedong）";
+    // Missing DPI in an old plan meant fixed 240. Only explicit zero is auto.
+    p.dpi ??= 240;
     gamePackage(p.channel);
     if (p.port == null) {
       p.port = state.port ?? 16384;

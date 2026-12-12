@@ -38,57 +38,100 @@ function packet(command, a, b, body = "") {
   header.writeUInt32LE(~header.readUInt32LE(0) >>> 0, 20);
   return Buffer.concat([header, data]);
 }
-// One local, unprivileged ADB stream per operation. No shared adb server or emulator settings.
-function readStream(port, command, signal) {
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error("请检查 ADB 端口");
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host: "127.0.0.1", port });
-    let pending = Buffer.alloc(0),
-      total = 0,
-      opened = false,
-      done = false;
-    const chunks = [];
-    const timer = setTimeout(() => finish(Error("MuMu 响应超时")), 12000);
-    const cancel = () => finish(Error("已停止"));
-    signal?.addEventListener("abort", cancel, { once: true });
-    function finish(error) {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-      socket.destroy();
-      if (error) reject(error);
-      else resolve(Buffer.concat(chunks, total));
-    }
+// MuMu can take several seconds to accept the first stream. Use a single
+// transport per run, with one outstanding command and a new stream ID per call.
+class Connection {
+  constructor(port, signal) {
+    this.port = port;
+    this.signal = signal;
+    this.sequence = 0;
+    this.pending = Buffer.alloc(0);
+    this.cancel = () => this.close(Error("已停止"));
+  }
+  open() {
+    const socket = (this.socket = net.createConnection({ host: "127.0.0.1", port: this.port }));
+    this.signal?.addEventListener("abort", this.cancel, { once: true });
     socket.setNoDelay(true);
-    socket.on("error", (err) => finish(Error("MuMu 连接失败，请检查本地 ADB 端口 (" + err.code + ")")));
-    socket.on("close", () => finish(Error("设备连接中断")));
-    socket.on("connect", () => socket.write(packet("CNXN", 0x01000000, 65536, "host::\0")));
-    socket.on("data", (buf) => {
-      pending = pending.length ? Buffer.concat([pending, buf]) : buf;
-      while (!done && pending.length >= 24) {
-        const tag = pending.toString("ascii", 0, 4),
-          id = pending.readUInt32LE(4),
-          size = pending.readUInt32LE(12);
-        if (size > 1024 * 1024 || (pending.readUInt32LE(0) ^ pending.readUInt32LE(20)) !== -1)
-          return finish(Error("端口没有返回 ADB 数据"));
-        if (pending.length < 24 + size) break;
-        const body = pending.subarray(24, 24 + size);
-        pending = pending.subarray(24 + size);
-        if (tag === "CNXN" && !opened) socket.write(packet("OPEN", 1, 0, "exec:" + command + "\0"));
-        else if (tag === "AUTH") return finish(Error("设备要求 ADB 授权，请在 MuMu 设置中检查本地连接"));
-        else if (tag === "OKAY") opened = true;
-        else if (tag === "WRTE" && opened) {
-          total += size;
-          if (total > 48 * 1024 * 1024) return finish(Error("设备响应过大"));
-          chunks.push(body);
-          socket.write(packet("OKAY", 1, id));
-        } else if (tag === "CLSE" && opened) finish();
-        else finish(Error("ADB 请求被拒绝"));
+    socket.on("error", (err) => this.close(Error("MuMu 连接失败，请检查本地 ADB 端口 (" + err.code + ")")));
+    socket.on("close", () => this.close(Error("设备连接中断")));
+    socket.on("connect", () => socket.write(packet("CNXN", 0x01000001, 1024 * 1024, "host::\0")));
+    socket.on("data", (data) => this.receive(data));
+  }
+  close(error = Error("设备连接已关闭")) {
+    if (this.error) return;
+    this.error = error;
+    this.signal?.removeEventListener("abort", this.cancel);
+    this.socket?.destroy();
+    if (this.active) {
+      clearTimeout(this.active.timer);
+      this.active.reject(error);
+      this.active = null;
+    }
+  }
+  async exec(command) {
+    if (!Number.isInteger(this.port) || this.port < 1024 || this.port > 65535) throw Error("请检查 ADB 端口");
+    this.signal?.throwIfAborted();
+    if (this.error) throw this.error;
+    if (this.active) throw Error("设备请求尚未结束");
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.close(Error("MuMu 响应超时")), 12000);
+      this.active = { resolve, reject, timer, command, id: ++this.sequence, chunks: [], size: 0 };
+      if (!this.socket) this.open();
+      else {
+        this.socket.ref();
+        this.openStream();
       }
     });
-  });
+  }
+  openStream() {
+    this.socket.write(packet("OPEN", this.active.id, 0, "exec:" + this.active.command + "\0"));
+  }
+  receive(data) {
+    let buf = this.pending.length ? Buffer.concat([this.pending, data]) : data;
+    while (!this.error && buf.length >= 24) {
+      const tag = buf.toString("ascii", 0, 4),
+        remote = buf.readUInt32LE(4),
+        local = buf.readUInt32LE(8),
+        length = buf.readUInt32LE(12);
+      if (length > 1024 * 1024 || (buf.readUInt32LE(0) ^ buf.readUInt32LE(20)) !== -1)
+        return this.close(Error("端口没有返回 ADB 数据"));
+      if (buf.length < length + 24) break;
+      const body = buf.subarray(24, 24 + length);
+      buf = buf.subarray(24 + length);
+      const a = this.active;
+      if (tag === "AUTH") return this.close(Error("设备要求 ADB 授权，请在 MuMu 设置中检查本地连接"));
+      if (tag === "CNXN" && !this.ready && a) {
+        this.ready = true;
+        this.openStream();
+        continue;
+      }
+      // MuMu may repeat CLSE after the previous request has completed.
+      if (local > 0 && local <= this.sequence && (!a || local < a.id)) continue;
+      if (!this.ready || !a || a.id !== local || (a.remote && remote !== a.remote))
+        return this.close(Error("设备响应与当前请求不符"));
+      if (tag === "OKAY" && remote) a.remote = remote;
+      else if (tag === "WRTE" && a.remote) {
+        a.size += length;
+        if (a.size > 48 * 1024 * 1024) return this.close(Error("设备响应过大"));
+        a.chunks.push(body);
+        this.socket.write(packet("OKAY", a.id, remote));
+      } else if (tag === "CLSE" && a.remote) {
+        this.active = null;
+        clearTimeout(a.timer);
+        this.socket.unref();
+        a.resolve(Buffer.concat(a.chunks, a.size));
+      } else return this.close(Error("ADB 请求被拒绝"));
+    }
+    this.pending = buf.length ? buf : Buffer.alloc(0);
+  }
+}
+async function readStream(port, command, signal) {
+  const connection = new Connection(port, signal);
+  try {
+    return await connection.exec(command);
+  } finally {
+    connection.close();
+  }
 }
 function decodeFrame(raw) {
   if (raw.length < 16) throw Error("画面为空，请检查 MuMu 截图权限");
@@ -118,17 +161,27 @@ function gamePackage(channel = "TapTap") {
 // diagnostic to an otherwise successful input acknowledgement on MuMu.
 const focus = "dumpsys window | grep 'mCurrentFocus=' | head -n 1";
 class Device {
-  constructor(port, signal, read = readStream, channel) {
+  constructor(port, signal, read, channel) {
     this.pkg = gamePackage(channel);
-    this.exec = (cmd) => read(port, cmd, signal);
+    const connection = read ? null : new Connection(port, signal);
+    this.exec = read ? (cmd) => read(port, cmd, signal) : (cmd) => connection.exec(cmd);
+    this.close = () => connection?.close();
   }
   async check() {
-    const value = (await this.exec(focus)).toString();
-    if (
-      !value.includes("mCurrentFocus=") ||
-      !value.split(/\s+/).some((token) => token.startsWith(this.pkg + "/"))
-    )
+    const lines = (await this.exec(focus + "; wm density")).toString().split(/\r?\n/);
+    const active = lines.find((line) => /^\s*mCurrentFocus=/.test(line));
+    if (!active?.split(/\s+/).some((token) => token.startsWith(this.pkg + "/")))
       throw Error("请核对方案中的游戏渠道，在所选 MuMu 内打开烟雨江湖并进入角色主界面");
+    let physical;
+    for (const line of lines) {
+      const match = /^(Physical|Override) density:\s*(\d+)$/.exec(line.trim());
+      if (!match) continue;
+      const dpi = Number(match[2]);
+      if (!Number.isSafeInteger(dpi) || dpi <= 0) continue;
+      if (match[1] === "Override") return dpi;
+      physical = dpi;
+    }
+    return physical;
   }
   async frame() {
     const shot = decodeFrame(await this.exec("screencap"));

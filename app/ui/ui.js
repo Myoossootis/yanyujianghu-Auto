@@ -139,6 +139,20 @@ function tile(d) {
   return '<span class="tile ' + klass + '">' + icon(key) + "</span>";
 }
 function detail(t, d) {
+  if (t.name === "采集") {
+    const order = routeOrder(t);
+    if (!order.length) return "选择资源点并排好顺序";
+    const points = order.map((i) => d.points[i]).filter(Boolean);
+    const cities = [...new Set(points.map((x) => x.map))];
+    return (
+      (cities.length === 1 ? cities[0] : cities.length + " 张地图") +
+      " · " +
+      points.map((x) => x.item).join(" → ")
+    );
+  }
+  if (t.name === "定位检查") return "只读识别地图与坐标";
+  if (t.name === "世界地图巡检") return "打开世界地图后返回";
+  if (t.name === "收取资源") return "傀儡收取 · 需手动确认";
   const text = d.points.length ? Object.keys(t.selected || {}).length + " 项明细" : d.map;
   return [text, t.value ?? d.options[0], d.cd ? "冷却 " + d.cd : d.time].filter(Boolean).join("  ·  ");
 }
@@ -284,7 +298,8 @@ function queue() {
             : "") +
           (run
             ? ""
-            : '<div class="tools">' +
+            : (t.name === "采集" && !s ? btn("edit:" + i, "编辑路线", "", "link routeLink") : "") +
+              '<div class="tools">' +
               (i ? tool("up:" + i, "up", "上移") : "") +
               (i !== q.length - 1 ? tool("down:" + i, "down", "下移") : "") +
               tool("edit:" + i, "tune", "任务设置") +
@@ -318,12 +333,14 @@ function device() {
     " · " +
     esc(p().channel === "TapTap" ? "TapTap" : "yuedong") +
     "</small></div>" +
-    tag(frame ? (run ? "接收画面" : "上次画面") : "未连接", frame ? "" : "idle") +
+    tag(frame ? (run ? "接收画面" : "上次画面") : run ? "连接中" : "未连接", frame || run ? "" : "idle") +
     "</div>" +
     '<div class="preview">' +
     (frame
       ? '<img alt="上次采集的画面" data-do="photo" src="' + frame.url + '">'
-      : icon("device") + "<strong>等待游戏画面</strong><small>进入角色主界面后，点击只读定位</small>") +
+      : run
+        ? icon("refresh") + "<strong>正在连接 MuMu</strong><small>请保持角色停在游戏主界面</small>"
+        : icon("device") + "<strong>等待游戏画面</strong><small>进入角色主界面后，点击只读定位</small>") +
     "</div>" +
     '<div class="bar"><small>' +
     esc(
@@ -381,7 +398,12 @@ function cards() {
     tasks
       .map((d, i) => {
         if (group === "不可用" ? !d.reason : d.reason || (group !== "全部" && group !== d.group)) return "";
-        if (![d.name, d.map, d.desc, d.group].join(" ").toLowerCase().includes(query.toLowerCase().trim()))
+        if (
+          ![d.name, d.map, d.desc, d.group, ...d.points.map((x) => [x.map, x.site, x.item].join(" "))]
+            .join(" ")
+            .toLowerCase()
+            .includes(query.toLowerCase().trim())
+        )
           return "";
         const j = p().queue.findIndex((t) => t.name === d.name);
         return (
@@ -456,8 +478,10 @@ function settings() {
     ) +
     field(
       "屏幕 DPI",
-      '<input data-prop="dpi" type="number" min="80" max="960" value="' + (a.dpi || 240) + '">',
-      "与模拟器设置保持一致",
+      '<input data-prop="dpi" type="number" min="80" max="960" placeholder="自动读取" value="' +
+        (a.dpi || "") +
+        '">',
+      "留空时自动读取 MuMu 的屏幕密度",
     ) +
     toggle("small", "小视野模式", "按游戏内当前视野设置选择") +
     select("jump", "已激发轻功", ["不使用轻功", ...jumps]) +
@@ -481,14 +505,78 @@ let editing,
   pointQuery = "";
 const confirmationHints = {
   购物: "购物需在场逐笔确认商品、数量和金额。",
-  收取资源: "收取资源需在场确认按钮和领取结果。收取与返回家宅的按钮位置相同。",
+  收取资源: "收取资源需在场确认。这会收取已放置傀儡的产出。想让角色亲自采集，请选「采集」。",
 };
+function routeOrder(t) {
+  const chosen = Object.keys(t.selected || {}).map(Number);
+  return [...new Set([...(t.order || []), ...chosen])].filter((i) => chosen.includes(i));
+}
+function routeEditor() {
+  const { t, d, i } = editing;
+  t.order = routeOrder(t);
+  editing.map = "";
+  const maps = [...new Set(d.points.map((x) => x.map))];
+  show(
+    "逐点采集",
+    "<p>角色亲自采集，按右侧顺序逐点前往。遇到空点会跳过，全程不用傀儡。</p>" +
+      '<div class="routeEditor"><section><div class="routeFilter"><select id="routeMap" aria-label="筛选地图"><option value="">全部地图</option>' +
+      options(maps, "") +
+      '</select><input id="pointSearch" type="search" placeholder="找材料、地图或坐标"></div>' +
+      '<div class="routeHead"><small id="matchCount"></small>' +
+      btn("routeAll", "添加本图", "", "link", 'id="routeAll" disabled') +
+      '</div><div class="scroll" id="points"></div></section>' +
+      '<section><div class="routeHead"><strong id="pointSummary"></strong>' +
+      btn("reset", "清空路线", "", "link") +
+      '</div><div id="routeList" class="scroll"></div></section></div>',
+    (i >= 0 ? btn("remove:" + i, "移出队列", "", "plain") : "") +
+      btn("dismiss", "取消") +
+      btn("commit", i < 0 ? "加入队列" : "保存路线", "check", "primary"),
+    true,
+  );
+  modal.classList.add("routeModal");
+  $("#pointSearch").oninput = (e) => {
+    pointQuery = e.target.value;
+    points();
+    $("#points").scrollTop = 0;
+  };
+  $("#routeMap").onchange = (e) => {
+    editing.map = e.target.value;
+    points();
+    $("#points").scrollTop = 0;
+  };
+  points();
+}
+function renderRoute() {
+  const { t, d } = editing;
+  t.order = routeOrder(t);
+  $("#pointSummary").textContent = "采集路线 · " + t.order.length + " 个点";
+  $("#routeList").innerHTML =
+    t.order
+      .map((index, step) => {
+        const x = d.points[index];
+        return (
+          '<div class="routeStop"><span class="stepNo">' +
+          (step + 1) +
+          '</span><div class="details"><strong>' +
+          esc(x.item) +
+          "</strong><small>" +
+          esc(x.map + " (" + x.site.replace("_", ", ") + ")") +
+          '</small></div><div class="tools">' +
+          (step > 0 ? tool("routeUp:" + index, "up", "上移") : "") +
+          (step < t.order.length - 1 ? tool("routeDown:" + index, "down", "下移") : "") +
+          tool("routeDrop:" + index, "close", "移除点位") +
+          "</div></div>"
+        );
+      })
+      .join("") || '<div class="empty">' + icon("leaf") + "在左侧勾选要采集的材料</div>";
+}
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
   const t = i < 0 ? { name: d.name, enabled: true, selected: {} } : structuredClone(p().queue[i]);
   t.selected ??= {};
   editing = { d, t, i };
+  if (d.name === "采集") return routeEditor();
   show(
     d.name,
     "<p>" +
@@ -539,6 +627,34 @@ function pointSummary() {
 }
 function points() {
   const { d, t } = editing;
+  if (d.name === "采集") {
+    const entries = [];
+    editing.matches = [];
+    d.points.forEach((x, index) => {
+      const place = x.map + " (" + x.site.replace("_", ", ") + ")";
+      if (editing.map && x.map !== editing.map) return;
+      if (!(place + x.item).replaceAll(" ", "").includes(pointQuery.replaceAll(" ", "").replace("，", ",")))
+        return;
+      editing.matches.push(index);
+      entries.push(
+        '<label class="choice"><input type="checkbox" data-point="' +
+          index +
+          '" ' +
+          checked(t.selected[index]) +
+          "><span>" +
+          esc(x.item) +
+          "</span><small>" +
+          esc(place) +
+          "</small></label>",
+      );
+    });
+    $("#points").innerHTML = entries.join("") || '<div class="empty">没有匹配的资源点</div>';
+    $("#matchCount").textContent = entries.length + " 个资源点";
+    $("#routeAll").disabled = (!editing.map && !pointQuery.trim()) || !entries.length;
+    $("#routeAll").textContent = pointQuery.trim() ? "添加匹配项" : "添加本图";
+    renderRoute();
+    return;
+  }
   $("#points").innerHTML =
     d.points
       .map((x, i) => {
@@ -573,6 +689,18 @@ function points() {
 }
 function taskPreview(t) {
   const d = def(t.name);
+  if (t.name === "采集")
+    return (
+      esc("逐点采集 · " + routeOrder(t).length + " 个点") +
+      "<br><small>" +
+      routeOrder(t)
+        .map((i) => {
+          const x = d.points[i];
+          return esc(x.map + " " + x.item + " (" + x.site.replace("_", ",") + ")");
+        })
+        .join(" → ") +
+      "</small>"
+    );
   const parts = [t.name];
   if (d.options.length) parts.push(t.value ?? d.options[0]);
   if (d.points.length) parts.push(Object.keys(t.selected || {}).length + " 项明细");
@@ -663,7 +791,8 @@ async function change(e) {
       }
       t.selected[i] = n ? Number(n.value) : 1;
     }
-    pointSummary();
+    if (editing.d.name === "采集") renderRoute();
+    else pointSummary();
     return;
   }
   if (run) return;
@@ -689,7 +818,7 @@ async function change(e) {
     t.enabled = el.checked;
     status = {};
   } else if (prop) {
-    if (!el.checkValidity() || (!el.value.trim() && el.type !== "checkbox")) {
+    if (!el.checkValidity() || (!el.value.trim() && el.type !== "checkbox" && prop !== "dpi")) {
       settings();
       return notify("请填写有效的设置值");
     }
@@ -837,6 +966,23 @@ async function action(cmd) {
   }
   if (k === "edit") return edit(def(q[i].name), i);
   if (k === "add") return edit(tasks[i]);
+  if (["routeUp", "routeDown", "routeDrop", "routeAll"].includes(k)) {
+    const { t } = editing;
+    if (k === "routeAll") {
+      if (!editing.map && !pointQuery.trim()) return;
+      for (const index of editing.matches) t.selected[index] = 1;
+    } else if (k === "routeDrop") delete t.selected[i];
+    else {
+      const from = t.order.indexOf(i),
+        to = from + (k === "routeUp" ? -1 : 1);
+      if (from < 0 || to < 0 || to >= t.order.length) return;
+      [t.order[from], t.order[to]] = [t.order[to], t.order[from]];
+    }
+    points();
+    if (k === "routeUp" || k === "routeDown")
+      $("#routeList").children[t.order.indexOf(i)]?.scrollIntoView({ block: "nearest" });
+    return;
+  }
   if (k === "reset") {
     editing.t.selected = {};
     points();

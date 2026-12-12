@@ -18,7 +18,19 @@ const {
 } = require("./state.cjs");
 
 const offline = process.env.YANYU_OFFLINE === "1";
-const data = path.join(__dirname, "../data");
+// Only an explicit live scene may read MuMu from the isolated desktop check.
+const liveCheck = offline && process.env.YANYU_SCENE === "live";
+const data = offline ? process.env.YANYU_OFFLINE_DIR : path.join(__dirname, "../data");
+if (
+  offline &&
+  (!data ||
+    !path.isAbsolute(data) ||
+    data !== process.env.TEMP ||
+    !fs.existsSync(path.join(data, ".desktop-check-owner")))
+) {
+  console.error("离线验证需要独立的工作目录，请运行 tools/check-desktop.ps1");
+  process.exit(1);
+}
 const profileDir = path.join(data, "browser");
 fs.mkdirSync(profileDir, { recursive: true });
 app.setPath("userData", profileDir);
@@ -66,13 +78,15 @@ function preview({ data, width, height }, area) {
   emit({ type: "frame", width, height, url, area });
 }
 function start(mode) {
-  if (offline && mode !== "fixture") throw Error("离线检查不会连接设备");
+  if (offline && mode !== (liveCheck ? "inspect" : "fixture"))
+    throw Error(liveCheck ? "窗口验证只允许定位检查" : "离线检查不会连接设备");
   if (session) throw Error("已有任务正在执行");
   const p = structuredClone(profile());
   if (mode === "inspect") p.queue = [{ name: "定位检查" }];
   const actions = prepare(setup({ getStorage() {}, setStorage() {} }, p), p);
   if (!actions.length) throw Error("请先勾选任务");
   const writes = actions.some((x) => x.task.name !== "定位检查");
+  if (liveCheck && writes) throw Error("窗口验证只允许定位检查");
   if (writes && !state.accepted) throw Error("请先阅读并确认运行提示");
   const resume = beginRun(state, mode, p);
   const role = cooldownKey(p);
@@ -159,19 +173,21 @@ function start(mode) {
     throw err;
   }
   let device;
-  if (offline) {
+  if (offline && !liveCheck) {
     const shot = require("../tests/fixture.cjs").synthetic(1600, 900);
     device = {
       check() {},
       frame() {
         return shot;
       },
-      input() {
-        throw Error("禁止输入");
-      },
     };
   }
   session = new Session({ profile: p, resume, cooldowns, port: p.port, emit: event, preview, device });
+  if (offline) {
+    session.device.input = () => {
+      throw Error("窗口验证禁止输入");
+    };
+  }
   emit({ type: "start", mode });
   log(
     (mode === "inspect" ? "只读定位" : mode === "scheduled" ? "定时运行" : "开始运行") +
@@ -186,6 +202,8 @@ function start(mode) {
 }
 async function handle(method, arg) {
   if (method === "init") return config();
+  if (liveCheck && !(method === "run" && arg === "inspect") && !(method === "control" && arg === "stop"))
+    throw Error("窗口验证只允许定位检查");
   if (method === "control") {
     if (!session) return;
     if (arg === "stop") session.finish("stopped");
@@ -253,6 +271,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
     title: "烟雨行记",
+    icon: path.join(__dirname, "../desktop/Yanyu.ico"),
     width: 1280,
     height: 832,
     minWidth: 1030,
