@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>烟雨行记</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <img src="seal.svg" />
+        <div>烟雨行记<small>YANYU JOURNEY</small></div>
+      </div>
+      <nav id="nav"></nav>
+      <div class="sidefoot">
+        <div id="schedule"></div>
+        <div class="version">烟雨江湖 · MuMu 12 <br />v0.1.0　/　shute 6</div>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <h1 id="heading"></h1>
+        <div id="profiles"></div>
+      </header>
+      <div id="content"></div>
+    </main>
+    <dialog id="modal"></dialog>
+    <div id="toast" role="status"></div>
+    <script src="ui.js"></script>
+  </body>
+</html>

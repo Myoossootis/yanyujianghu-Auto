@@ -1,0 +1,16 @@
+{
+  "name": "yanyu-journey",
+  "productName": "烟雨行记",
+  "version": "0.1.0",
+  "private": true,
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1"
+  },
+  "devDependencies": {
+    "electron": "43.4.0",
+    "prettier": "3.7.4"
+  }
+}

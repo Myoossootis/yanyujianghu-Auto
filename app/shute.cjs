@@ -1,0 +1,41 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { createHash } = require("node:crypto");
+
+const checksum = "8892fe1eaebec2371b60e7784cb52a7f4e593654c4f668c85a4bf5b3812624fd";
+const sourcePath = path.join(__dirname, "../reference/shute-v6.zjs");
+function verify(bytes) {
+  if (createHash("sha256").update(bytes).digest("hex") !== checksum)
+    throw Error("脚本版本未匹配，请使用已解析的 shute 明文第六版。");
+}
+function load(host = {}, log = () => {}) {
+  if (!fs.existsSync(sourcePath)) throw Error("请先导入本地 shute 第六版源码");
+  const bytes = fs.readFileSync(sourcePath);
+  verify(bytes);
+  const rows = bytes.toString("utf8").trimEnd().split(/\r?\n/);
+  const quiet = () => {};
+  const context = vm.createContext(
+    {
+      zdjl: host,
+      console: {
+        assert: quiet,
+        log: quiet,
+        info: quiet,
+        clear: quiet,
+        warn: quiet,
+        error: (...a) => log(a.join(" ")),
+      },
+    },
+    { codeGeneration: { strings: false, wasm: false } },
+  );
+  vm.runInContext("var window=globalThis;", context);
+  // Only the pinned local edition. No registration list, menus, external scripts or startup code.
+  for (let i = 5; i <= 53; i++) {
+    if ([10, 38, 39, 40, 41, 42].includes(i)) continue;
+    const step = JSON.parse(rows[i]);
+    vm.runInContext(step.jsCode, context, { filename: "shute-" + i + ".js", timeout: 4000 });
+  }
+  return context;
+}
+module.exports = { load, verify, sourcePath };

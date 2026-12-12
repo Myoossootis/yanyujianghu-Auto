@@ -1,0 +1,8 @@
+# Local third-party source and generated reading copies contain account IDs.
+/reference/
+/ANALYSIS.md
+/node_modules/
+/desktop/
+/data/
+*.log
+/清理离线测试.ps1

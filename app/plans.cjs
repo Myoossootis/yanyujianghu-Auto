@@ -1,0 +1,184 @@
+const { load } = require("./shute.cjs");
+const special = ["定位检查", "世界地图巡检"];
+function setup(host, profile = {}, log) {
+  const c = load(host, log),
+    { v6: v } = c;
+  for (const key of ["setting", "appData", "clickCount", "verify"]) v.data[key].load(host);
+  v.data.setting.setLogOuputFile(host, false);
+  v.console.writeLog = () => {};
+  v.data.setting.set(host, "isSmallViewMode", !!profile.small);
+  v.data.setting.set(host, "isEnabledAdvanceJump", false);
+  v.data.setting.setEnabledJump(host, !!profile.jump);
+  v.data.setting.set(host, "minToastTime", 0);
+  v.data.runtime.startupTime = Date.now();
+  v.data.runtime.clientType = "android";
+  v.data.runtime.isSimulator = true;
+  v.role.load(host);
+  v.role.guild = profile.guild || "无";
+  Object.assign(v.role.ext, {
+    isUseTicket: !!profile.ticket,
+    isUseCarter: !!profile.carter,
+    isUseReturnCharm: false,
+    isAutoRelogin: false,
+    isAutoRestart: false,
+    appPackage: "com.lanjing.yanyu.yuedong",
+    isLiuShiBieYuanUseKey: !!profile.key,
+    isChangyuSave: false,
+  });
+  v.data.runtime.initRole(v.role);
+  v.data.runtime.isEnabledJump = !!profile.jump;
+  if (profile.jump) {
+    if (!v.jump.jumpInfoDic[profile.jump]) throw Error("请重新选择已激发轻功");
+    const j = v.role.jump;
+    j.jumpNames = [profile.jump];
+    j.selected = profile.jump;
+    j.cur = profile.jump;
+    for (const m of Object.values(v.maps.mapData))
+      if (m.arr && m.jump) v.jump.formatMapJumpConfigs(m.jump, j.getJumpInfo());
+  }
+  v.data.actionExecuteTime = new v.data.ActionExecuteTime(v.role.id);
+  v.data.actionExecuteTime.load(host);
+  v.data.actionCache = new v.data.ActionCache(v.role.id, 1);
+  return c;
+}
+function groupOf(j) {
+  if (j.group) return j.group.replace(/boss/i, "首领");
+  if (["木炭", "抓虾", "养鸡", "硝石", "采集", "宰杀", "酸菜", "碱水", "观荷", "钓鱼"].includes(j.name))
+    return "采集资源";
+  if (["运镖", "巨鲸帮运镖", "拘魂阁", "六扇门", "血池", "苍狼门俸禄", "藏经阁"].includes(j.name))
+    return "势力";
+  return "日常";
+}
+function choices(v, name) {
+  const points = [];
+  for (const map of v.const.mapNames) {
+    const m = v.maps.getMapData(map);
+    if (name === "购物") {
+      for (const [shop, list] of Object.entries(m.shop || {})) {
+        if (!Array.isArray(list) || !v.maps.findResource(map, shop)) continue;
+        for (const item of list) {
+          const price = v.data.good.getInfo(item) && v.data.good.getPriceAndNumber(map, shop, item);
+          if (price) points.push({ map, site: shop, item, price: price.price, max: price.number });
+        }
+      }
+    } else {
+      for (const item of name === "采集" ? v.const.materials : v.const.annimals)
+        for (const r of v.maps.findResources(map, item) || [])
+          points.push({ map, site: r.x + "_" + r.y, item });
+    }
+  }
+  return points;
+}
+function catalog(c) {
+  const v = c.v6;
+  const tasks = special.map((name, i) => ({
+    name,
+    group: "诊断",
+    map: "原地",
+    desc: i ? "打开世界地图，核对界面后返回主界面" : "仅读取地图、坐标及主界面标记",
+    options: [],
+    points: [],
+  }));
+  for (const config of Object.values(v.action.configs)) {
+    const j = config._json;
+    const name = j.name;
+    const points = ["购物", "采集", "宰杀"].includes(name) ? choices(v, name) : [];
+    const options = j.selectItems.filter((x) => x && typeof x !== "boolean");
+    const reason = j.isHidden
+      ? "原版隐藏"
+      : j.file
+        ? "缺少外部脚本"
+        : !Object.hasOwn(v.executor, name)
+          ? "无执行器"
+          : "";
+    const entry = {
+      name,
+      group: groupOf(j),
+      desc: j.desc,
+      map: j.map || "多地",
+      x: j.x,
+      y: j.y,
+      cd: j.cd,
+      time: j.requireTime,
+      reason,
+      options,
+      points,
+      stages: Object.keys(j.stages),
+    };
+    if (!reason && !points.length && !j.map) {
+      // Give point indices the same meaning for every guild. Only the matching guild can execute them.
+      const guild = v.role.guild;
+      v.role.guild = "无";
+      const expanded = expand(v, entry, { name, value: options[0] ?? true });
+      if (name === "木人") {
+        for (const g of Object.keys(v.const.guildMap)) {
+          v.role.guild = g;
+          for (const a of expand(v, entry, { name, value: true }))
+            if (!expanded.some((b) => b.id === a.id)) expanded.push(a);
+        }
+      }
+      v.role.guild = guild;
+      entry.points = expanded.map((a) => ({
+        map: a.map,
+        site: a.x + "_" + a.y,
+        item: a.objectName || name,
+        actionId: a.id,
+      }));
+    }
+    tasks.push(entry);
+  }
+  return {
+    tasks,
+    guilds: Object.keys(v.const.guildMap),
+    jumps: Object.keys(v.jump.jumpInfoDic).filter((x) => x !== "无法识别"),
+  };
+}
+function expand(v, def, task) {
+  const name = def.name;
+  if (def.reason) throw Error(name + " · " + def.reason);
+  const value = def.options.length ? (task.value ?? def.options[0]) : true;
+  if (def.options.length && !def.options.includes(value)) throw Error("无效的任务参数");
+  if (special.includes(name)) return [{ name, id: name, map: "原地" }];
+  const chosen = new Set();
+  if (def.points.length) {
+    const area = { 采集: "_materials", 宰杀: "_annimals", 购物: "_goods" }[name];
+    if (area) v.role.config.json[area] = {};
+    for (const [index, count] of Object.entries(task.selected || {})) {
+      const p = def.points[index];
+      if (!p || !Number.isInteger(count) || count < 1 || count > (p.max || 1))
+        throw Error("无效的点位或数量");
+      if (area) v.role[area.slice(1)].setValue(p.map, p.site, p.item, count);
+      else chosen.add(p.actionId);
+    }
+    if (Object.keys(task.selected || {}).length === 0) throw Error(name + " · 请在任务设置中勾选明细");
+  }
+  const stage = def.stages?.includes("byOrder")
+    ? "byOrder"
+    : def.stages?.includes("around")
+      ? "around"
+      : "circle";
+  v.role.curProject = { id: 1, name: "行程", [stage]: { [name]: value } };
+  const actions = v.action.manager._makeActions(v.role).filter((a) => !chosen.size || chosen.has(a.id));
+  if (!actions.length) throw Error(name + " · 当前角色没有可执行点位");
+  if (chosen.size && actions.length !== chosen.size) throw Error(name + " · 点位与门派不符，请核对角色设置");
+  if (name === "宰杀" && actions.length !== Object.keys(task.selected).length)
+    throw Error("请检查当前门派能否执行所选点位");
+  for (const a of actions) a.stage = stage;
+  return actions;
+}
+function prepare(c, profile) {
+  const all = catalog(c).tasks;
+  const seen = new Set();
+  return profile.queue
+    .filter((t) => t.enabled !== false)
+    .map((task) => {
+      const def = all.find((x) => x.name === task.name);
+      if (!def || seen.has(task.name)) throw Error("任务名称无效或重复");
+      seen.add(task.name);
+      const actions = expand(c.v6, def, task);
+      for (const a of actions)
+        if (!special.includes(a.name) && !c.v6.executor.get(a)) throw Error("未找到执行器 " + a.name);
+      return { task, actions };
+    });
+}
+module.exports = { setup, catalog, expand, prepare };
