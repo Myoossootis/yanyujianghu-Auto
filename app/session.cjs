@@ -1,6 +1,8 @@
 const path = require("node:path");
 const { Worker } = require("node:worker_threads");
 const { Device } = require("./adb.cjs");
+const { roundTotal } = require("./training.cjs");
+const Dungeons = require("./ui/dungeons.js");
 class Session {
   constructor({ profile, resume, cooldowns, port, emit, preview, device, scan }) {
     this.emit = emit;
@@ -76,6 +78,7 @@ class Session {
           this.active = null;
           break;
         case "checkpoint":
+          if (this.profile.pendingRound?.name === msg.name) delete this.profile.pendingRound;
           this.resume.add(msg.checkpoint);
           if (msg.cd) this.cooldowns[msg.id] = msg.cd;
           break;
@@ -137,6 +140,25 @@ class Session {
         if (params.cd) this.cooldowns[params.id] = params.cd;
         this.deferred[params.id] = params.next;
         this.active = null;
+        result = true;
+      } else if (method === "round") {
+        const task = this.profile.queue.find((t) => t.name === this.active && t.enabled !== false);
+        const previous = this.profile.pendingRound;
+        if (
+          !task ||
+          params.name !== this.active ||
+          params.total !== roundTotal(task) ||
+          (previous && previous.name !== params.name) ||
+          params.used !== (previous?.used ?? 0) + 1 ||
+          params.used > params.total
+        )
+          throw Error("轮次与配置不符，已阻止重复执行");
+        if (this.paused || this.frameEpoch !== this.pauseEpoch) throw Error("画面已过期，未开始下一轮");
+        const dungeon = Dungeons.names.includes(task.name) && Dungeons.record(this.profile.dungeonToday);
+        if (this.emit({ type: "round", info: params }) !== true) throw Error("未能保存本轮进度");
+        if (dungeon) this.profile.dungeonToday = dungeon;
+        this.profile.pendingRound = params;
+        this.working = 0;
         result = true;
       } else if (method === "escort") {
         if (
@@ -232,6 +254,7 @@ class Session {
     if (this.active === "运镖" && this.profile.pendingEscort) return;
     this.skipping = true;
     const name = this.active;
+    if (this.profile.pendingRound?.name === name) delete this.profile.pendingRound;
     const old = this.worker;
     this.worker = null;
     if (this.cycling) {

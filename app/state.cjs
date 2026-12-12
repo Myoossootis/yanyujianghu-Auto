@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { gamePackage } = require("./adb.cjs");
+const Dungeons = require("./ui/dungeons.js");
 function initial() {
   return {
     active: 1,
@@ -112,6 +113,7 @@ function signature(port, p) {
     ...(p.autoRole === false || p.useJump === false
       ? [{ autoRole: p.autoRole !== false, useJump: p.useJump !== false }]
       : []),
+    ...(p.travel || p.formations ? [{ travel: p.travel, formations: p.formations }] : []),
   ]);
 }
 function matchesCheckpoint(saved, current) {
@@ -154,6 +156,14 @@ function migrate(state) {
     // Missing DPI in an old plan meant fixed 240. Only explicit zero is auto.
     p.dpi ??= 240;
     gamePackage(p.channel);
+    if (p.scheduled && Dungeons.total(p.queue) > Dungeons.limit) {
+      p.scheduled = false;
+      state.history.unshift({
+        time: Date.now(),
+        level: "warn",
+        text: p.name + " · 副本安排超过每日 4 次，已暂停定时。请打开副本卡调整。",
+      });
+    }
     // Keep the old manual fields in the checkpoint signature. Import their
     // values once. An explicit null means the user changed characters.
     if (p.roleInfo === undefined && (p.jump || (p.guild && p.guild !== "无")))
@@ -192,6 +202,7 @@ function nextSettings(state, arg) {
     else delete p.roleInfo;
     if (p.scheduled && (!prev || signature(prev.port, prev) !== signature(p.port, p)))
       throw Error("执行配置已更改，请核对设备并重新启用定时");
+    if (p.scheduled) Dungeons.validate(p.queue);
   }
   const next = { ...state, profiles: arg.profiles, active: arg.active, accepted: arg.accepted === true };
   for (const field of ["checkpoints", "last"]) {
@@ -205,6 +216,7 @@ function beginRun(state, mode, p, now = new Date()) {
   const pending = state.checkpoints[p.id];
   if (mode === "resume" && !matchesCheckpoint(pending?.key, key))
     throw Error("配置已更改，请还原设置或放弃断点后重新开始");
+  Dungeons.validate(p.queue);
   if (
     mode === "resume" &&
     !scanMode(p, mode) &&

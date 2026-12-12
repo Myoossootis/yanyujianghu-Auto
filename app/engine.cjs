@@ -3,6 +3,9 @@ const { recognizeRole } = require("./recognition.cjs");
 const { cycleSlots, runCycles, isSkipped } = require("./cycles.cjs");
 const { gatherNode } = require("./gather.cjs");
 const { escortStep } = require("./escort.cjs");
+const { roundTotal } = require("./training.cjs");
+const { withTaskOptions } = require("./task-options.cjs");
+const Dungeons = require("./ui/dungeons.js");
 function crop(frame, box) {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
   if (
@@ -256,6 +259,9 @@ function configure(c, host, profile, frame, io) {
   };
   c.checkPurchase = (exec, _, action, item, balance, unitPrice) =>
     checkPurchase(c, host, exec, action, item, balance, unitPrice);
+  c.beginRound = (name, used, total) => {
+    if (host.rpc("round", { name, used, total }) !== true) host.stop("无法保存本轮进度，已停止");
+  };
   z.select = (_, title, items) => host.select({ title, items });
   z.getZdjlFoldFileNames = () => [];
   syncJumpRouting(v);
@@ -441,6 +447,38 @@ async function executePoint(c, exec, host, io) {
   }
   return skipped;
 }
+// Keep shute's own entry, reset and exit handling. A returned entry (even
+// false, meaning no reset) is the point where shute has verified the map.
+async function dungeonStep(c, a, profile, execute) {
+  const v = c.v6;
+  const clone = v.motion.cloneMotionAsync,
+    enter = v.hit.进副本;
+  let seen = 0,
+    used = c.roundOffset;
+  const ensureSlot = () => {
+    if (Dungeons.usage(profile.dungeonToday) >= Dungeons.limit)
+      throw new v.error.ActionDisabled("本机今日已记录 4 次副本");
+    if (used >= a.dungeonCount) throw Error("已达到本项副本次数");
+  };
+  v.motion.cloneMotionAsync = async function (...args) {
+    if (seen++ < c.roundOffset) return false;
+    ensureSlot();
+    return clone.apply(this, args);
+  };
+  v.hit.进副本 = async function (...args) {
+    ensureSlot();
+    const reset = await enter.apply(this, args);
+    c.beginRound(a.name, ++used, a.dungeonCount);
+    profile.dungeonToday = Dungeons.record(profile.dungeonToday);
+    return reset;
+  };
+  try {
+    return await execute();
+  } finally {
+    v.motion.cloneMotionAsync = clone;
+    v.hit.进副本 = enter;
+  }
+}
 async function perform(c, host, a, io) {
   const v = c.v6;
   const pos = await stable(c, host, io);
@@ -453,13 +491,38 @@ async function perform(c, host, a, io) {
     await escortStep(c, host, io, a);
     return "已核对伙伴运镖进度";
   }
+  if (a.name === "打野" || a.name === "乙型傀儡" || a.dungeonCount) {
+    const pending = io.profile.pendingRound;
+    c.roundOffset = 0;
+    if (pending?.name === a.name) {
+      const task = io.profile.queue.find((t) => t.name === a.name);
+      if (
+        pending.total !== roundTotal(task) ||
+        !Number.isInteger(pending.used) ||
+        pending.used < 1 ||
+        pending.used > pending.total
+      )
+        throw Error("轮次断点与设置不符，请核对本次行程");
+      c.roundOffset = pending.used;
+      if (c.roundOffset === pending.total) return "上次已尝试全部轮次，未重复执行，请核对游戏结果";
+      io.log(a.name + " · 从第 " + (pending.used + 1) + (a.name === "打野" ? " 组" : " 轮") + " 继续");
+    }
+  }
+  if (a.dungeonCount && Dungeons.usage(io.profile.dungeonToday) >= Dungeons.limit)
+    throw new v.error.ActionDisabled("本机今日已记录 4 次副本");
   v.action.manager.actions = [a];
   v.action.manager.next();
   v.action.manager.activeAction = a;
   if (v.role.jump.type === v.const.speed.escort) v.role.jump.type = v.const.speed.walk;
   syncJumpRouting(v);
-  v.role.battleArray.isEnabledSwitch = a.name === "复位阵法";
+  v.role.battleArray.isEnabledSwitch =
+    a.name === "复位阵法" ||
+    (a.escortMode !== "partner" && v.role.battleArray.getActionBattleArray(a.name) !== "不切换");
   v.role.curProject = { id: 1, name: io.profile.name, [a.stage]: { [a.name]: a.value } };
+  return withTaskOptions(v, a, () => performAction(c, host, a, io));
+}
+async function performAction(c, host, a, io) {
+  const v = c.v6;
   if (a.requireTime && !v.data.runtime.gameTime) {
     const time = await v.time.getGameTimeAsync(host);
     if (time.isSuccess) v.time.setGameTime(time.time);
@@ -471,7 +534,12 @@ async function perform(c, host, a, io) {
     if ((await exec.beginAsync(host)) === false) throw Error("未满足执行条件");
     host.assertHealthy();
     const execute = () => executePoint(c, exec, host, io);
-    skipped = a.name === "运镖" ? await escortStep(c, host, io, a, execute) : await execute();
+    skipped =
+      a.name === "运镖"
+        ? await escortStep(c, host, io, a, execute)
+        : a.dungeonCount
+          ? await dungeonStep(c, a, io.profile, execute)
+          : await execute();
   } catch (error) {
     if (!(error instanceof v.error.ActionCompleted)) throw error;
     skipped = error;
@@ -492,6 +560,7 @@ async function perform(c, host, a, io) {
   return "执行流程已结束";
 }
 function pointLabel(a) {
+  if (a.name === "打野") return a.value;
   return a.map === "原地"
     ? "原地"
     : [a.map, ...(a.x >= 0 && a.y >= 0 ? [a.x, a.y] : []), ...(a.name === "采集" ? [a.objectName] : [])].join(
@@ -533,6 +602,8 @@ async function run(io) {
       io.emit({ type: "result", name, status: "skip", complete: 0, skipped: actions.length });
       continue;
     }
+    if (name === "木人" && Object.keys(task.selected).length > actions.length)
+      io.log("木人 · 已按" + v.role.guild + "筛选，可执行 " + actions.length + " 处");
     let skipped = 0,
       complete = 0;
     for (const [index, a] of actions.entries()) {
@@ -606,4 +677,4 @@ async function run(io) {
     },
   });
 }
-module.exports = { createHost, configure, crop, locate, stable, perform, run, excludeAttempts };
+module.exports = { createHost, configure, crop, locate, stable, perform, run, excludeAttempts, dungeonStep };

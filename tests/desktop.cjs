@@ -23,8 +23,11 @@ module.exports = async function testDesktop(win) {
     const clean = await run(() => {
       const root = document.querySelector("#modal[open]");
       return {
-        switches: [...root.querySelectorAll('[role="switch"]')].map((el) => [el.dataset.basic, el.checked]),
-        selects: root.querySelectorAll("select").length,
+        switches: [...root.querySelectorAll('[role="switch"][data-basic]')].map((el) => [
+          el.dataset.basic,
+          el.checked,
+        ]),
+        selects: [...root.querySelectorAll("select")].filter((el) => el.offsetWidth).length,
         readout: [...root.querySelectorAll(".roleReadout strong")].map((el) => el.innerText),
         disabled: root.querySelector('[data-do="saveBasics"]').disabled,
         clipped: root.scrollWidth > root.clientWidth || root.getBoundingClientRect().bottom > innerHeight,
@@ -219,6 +222,335 @@ module.exports = async function testDesktop(win) {
     assert.match(info.txt, /263 \/ 280.*2文.*元宝0.*1 小时 8 分钟回满/);
     assert(info.fits);
   }
+  async function pickTask(name) {
+    await wc.executeJavaScript(`(()=>{
+        const title=${JSON.stringify(name)};
+        const box=document.querySelector("#search");
+        box.value=title;box.dispatchEvent(new Event("input"));
+        [...document.querySelectorAll(".card")].find(c=>c.querySelector("strong").textContent===title).querySelector(".link").click();
+      })()`);
+    await ready("#modal[open]");
+  }
+  const input = (selector, value) =>
+    wc.executeJavaScript(`(()=>{
+      const el=document.querySelector(${JSON.stringify(selector)});
+      el.value=${JSON.stringify(value)};el.dispatchEvent(new Event("input",{bubbles:true}));
+    })()`);
+  async function checkTraining() {
+    await click("view:grid");
+    if (scene !== "puppet") {
+      await pickTask("打野");
+      assert.equal(await run(() => document.querySelector("#huntEnergy").value), "240");
+      await input("#huntEnergy", 100);
+      assert.equal(await run(() => document.querySelector("#huntCount").value), "16");
+      assert.match(await run(() => document.querySelector("#huntInfo").textContent), /96/);
+      await input("#huntCount", 25);
+      assert.equal(await run(() => document.querySelector("#huntEnergy").value), "150");
+      await click("budget:144");
+      await run(() => (document.querySelector("#option").selectedIndex = 1));
+      if (scene === "hunt") return shot();
+      await input("#huntEnergy", 5);
+      await click("commit");
+      assert(await run(() => document.querySelector("#modal").open));
+      await input("#huntEnergy", 100);
+      await click("commit");
+      await pickTask("打野");
+      assert.equal(await run(() => document.querySelector("#huntEnergy").value), "96");
+      assert.equal(await run(() => document.querySelector("#option").selectedIndex), 1);
+      await click("dismiss");
+    }
+    await pickTask("乙型傀儡");
+    assert(await run(() => document.querySelector("#puppetRepair").checked));
+    await run(() => document.querySelector("#puppetRepair").click());
+    await click("puppetMode:1");
+    await click("puppetActor:8");
+    await click("puppetKind:2");
+    await click("puppetSet:2");
+    assert.match(await run(() => document.querySelector("#roundInfo").innerText), /3 轮.*5 具/);
+    assert(
+      await run(
+        () =>
+          document.querySelector("#modal").scrollHeight <= document.querySelector("#modal").clientHeight + 1,
+      ),
+    );
+    if (scene === "puppet") return shot();
+    await input('[data-round="3"]', 1);
+    assert(await run(() => !document.querySelector("#puppetWarning").hidden));
+    await click("commit");
+    assert(await run(() => document.querySelector("#modal").open));
+    await run(() => document.querySelector("#roundAck").click());
+    await input('[data-round="3"]', 0);
+    assert(
+      await run(
+        () => document.querySelector("#puppetWarning").hidden && !document.querySelector("#roundAck").checked,
+      ),
+    );
+    await click("commit");
+    await pickTask("乙型傀儡");
+    assert(await run(() => !document.querySelector("#puppetRepair").checked));
+    assert.equal(
+      await run(() => document.querySelector(".actorGrid [aria-pressed=true]").textContent),
+      "商昊乾",
+    );
+    await click("puppetMode:2");
+    await click("puppetSlot:3");
+    await click("dismiss");
+    await click("view:home");
+    const q = await run(() => p().queue);
+    assert.equal(q.find((t) => t.name === "打野").beatCount, 16);
+    assert.deepEqual(q.find((t) => t.name === "乙型傀儡").puppet, {
+      actor: "商昊乾",
+      slot: 0,
+      kind: "轻功",
+      rounds: [2, 2, 1],
+      repair: false,
+    });
+    await click("start");
+    const confirm = await run(() => document.querySelector("#modal").innerText);
+    assert.match(confirm, /十方集.*16 组.*96 体力/);
+    assert.match(confirm, /商昊乾.*轻功.*2 \+ 2 \+ 1.*不修复/);
+    await click("dismiss");
+  }
+  async function checkOptions() {
+    const set = (key, value) => input('[data-setting="' + key + '"]', value);
+    const toggle = (selector) =>
+      wc.executeJavaScript("document.querySelector(" + JSON.stringify(selector) + ").click()");
+    const field = (key) => toggle('[data-setting="' + key + '"]');
+    const plan = () =>
+      run(async () => {
+        const { state } = await window.desk.request("init");
+        return state.profiles.find((x) => x.id === state.active);
+      });
+    const layout = async () =>
+      assert(
+        await run(() => {
+          const m = document.querySelector("#modal");
+          return (
+            m.scrollWidth === m.clientWidth &&
+            m.getBoundingClientRect().bottom <= innerHeight &&
+            ![...m.querySelectorAll(".advancedGrid,.field,.basicsBody")].some(
+              (el) => el.scrollWidth > el.clientWidth + 1,
+            )
+          );
+        }),
+      );
+    await click("view:home");
+    await click("basics");
+    await click("basicsPage:1");
+    assert(
+      await run(
+        () =>
+          document.querySelector('[data-do="basicsPage:1"].selected') &&
+          document.querySelector('[data-setting="jumpMarkUpExt"]').offsetWidth > 0,
+      ),
+    );
+    await set("carterThroughCount", 21);
+    assert(await run(() => document.querySelector('[data-do="saveBasics"]').disabled));
+    await set("carterThroughCount", 4);
+    await set("jumpMarkUpExt", 20);
+    await field("isSupportMingShaDao");
+    await layout();
+    if (scene === "travel") return shot();
+    await click("basicsPage:2");
+    assert(
+      await run(
+        () =>
+          document.querySelector('[data-do="basicsPage:2"].selected') &&
+          document.querySelector("#monthEnd").offsetWidth > 0,
+      ),
+    );
+    await toggle("#formationOn");
+    await input("#monthEnd", 3);
+    await input('[data-formation="聚贤庄"]', "梅花阵");
+    await input("#arraySearch", "聚贤庄");
+    assert.deepEqual(
+      await run(() =>
+        [...document.querySelectorAll("[data-formation]")]
+          .filter((el) => el.offsetWidth)
+          .map((el) => el.dataset.formation),
+      ),
+      ["聚贤庄"],
+    );
+    await layout();
+    if (scene === "formations") return shot();
+    await toggle("#arraysInQueue");
+    assert(await run(() => !document.querySelector("#arrayEmpty").hidden));
+    await click("basicsPage:0");
+    await click("saveBasics");
+    const saved = await plan();
+    assert.deepEqual(saved.travel, { carterThroughCount: 4, jumpMarkUpExt: 20, isSupportMingShaDao: true });
+    assert.deepEqual(saved.formations, { enabled: true, days: 3, tasks: { 聚贤庄: "梅花阵" } });
+    await click("basics");
+    await click("basicsPage:2");
+    assert.equal(await run(() => document.querySelector('[data-formation="聚贤庄"]').value), "梅花阵");
+    await toggle("#formationOn");
+    await click("dismiss");
+    assert.deepEqual((await plan()).formations, saved.formations);
+    await click("view:grid");
+    await pickTask("聚贤庄");
+    await field("isJuXianZhuangRest");
+    await set("juXianZhuangPlayTune", "不弹琴");
+    await click("field-juXianZhuangTryCount:4");
+    await layout();
+    if (scene === "trial") return shot();
+    await click("commit");
+    await pickTask("聚贤庄");
+    assert.equal(
+      await run(() => document.querySelector('[data-setting="juXianZhuangPlayTune"]').value),
+      "不弹琴",
+    );
+    await click("dismiss");
+    await pickTask("喝茶");
+    await click("teaMode:1");
+    await click("teaActor:8");
+    await layout();
+    if (scene === "tea") return shot();
+    await click("commit");
+    await pickTask("喝茶");
+    assert.equal(
+      await run(() => document.querySelector(".actorGrid [aria-pressed=true]").textContent),
+      "商昊乾",
+    );
+    await click("teaMode:2");
+    await click("teaSlot:2");
+    await field("isDrinkTeaWithLearning");
+    await click("commit");
+    await pickTask("血池");
+    const requires = () =>
+      run(() => {
+        const el = document.querySelector('[data-setting="isJuHunGeBringInBloodPill"]');
+        return [el.disabled, el.checked];
+      });
+    assert.deepEqual(await requires(), [true, false]);
+    await field("isJuHunGeUseBloodPill");
+    await field("isJuHunGeBringInBloodPill");
+    assert.deepEqual(await requires(), [false, true]);
+    await field("isJuHunGeUseBloodPill");
+    assert.deepEqual(await requires(), [true, false]);
+    await click("commit");
+    await pickTask("南阳药铺");
+    await click("field-alchemyDailyNumber:4");
+    await layout();
+    await click("commit");
+    await pickTask("副本");
+    await toggle('[data-dungeon="7"]');
+    await toggle("#instanceKey");
+    await field("isLiuShiBieYuanSearch");
+    await click("commit");
+    await pickTask("贝壳");
+    await toggle("#pickAll");
+    assert.equal(await run(() => Object.keys(editing.t.selected).length), 15);
+    await click("dismiss");
+    await pickTask("鱼群");
+    await toggle("#pickAll");
+    assert.equal(await run(() => Object.keys(editing.t.selected).length), 14);
+    await click("dismiss");
+    await pickTask("木人");
+    await toggle("#pickAll");
+    assert.equal(
+      await run(() => Object.keys(editing.t.selected).length),
+      saved.roleInfo?.guild && saved.roleInfo.guild !== "无" ? 7 : 6,
+    );
+    await click("dismiss");
+    await click("view:home");
+    const updated = await plan();
+    const task = (name) => updated.queue.find((t) => t.name === name);
+    assert.equal(updated.key, !saved.key);
+    assert.deepEqual(task("刘氏别院").settings, { isLiuShiBieYuanSearch: false });
+    assert.equal(task("喝茶").teaActor, 3);
+    assert.deepEqual(task("喝茶").settings, { isDrinkTeaWithLearning: false });
+    assert.equal(task("南阳药铺").settings.alchemyDailyNumber, 4);
+    assert.equal(task("血池").settings, undefined);
+    assert.deepEqual(task("聚贤庄").settings, {
+      isJuXianZhuangRest: false,
+      juXianZhuangPlayTune: "",
+      juXianZhuangTryCount: 5,
+    });
+    await click("start");
+    const preview = await run(() => document.querySelector("#modal").innerText);
+    assert.match(preview, /聚贤庄.*不弹琴.*最多 5 次.*梅花阵/);
+    assert.match(preview, /喝茶.*第 3 位.*无突破时中断/);
+    assert.match(preview, /南阳药铺.*第 4 个/);
+    await click("dismiss");
+  }
+  async function checkDungeons() {
+    await click("view:grid");
+    await run(() => {
+      const f = document.querySelector("#search");
+      f.value = "追魂";
+      f.dispatchEvent(new Event("input"));
+    });
+    assert.deepEqual(
+      await run(() => [...document.querySelectorAll(".card strong")].map((el) => el.textContent)),
+      ["副本"],
+    );
+    await pickTask("副本");
+    const choose = (idx) =>
+      wc.executeJavaScript("document.querySelector('[data-dungeon=\"" + idx + "\"]').click()");
+    const meter = () => run(() => document.querySelector("#dungeonQuota").innerText);
+    await click("clearDungeons");
+    assert(await run(() => document.querySelector('#modal [data-do="commit"]').disabled));
+    assert.equal(await run(() => document.querySelectorAll("[data-dungeon]").length), 12);
+    await choose(6);
+    await run(() => document.querySelector('[data-setting="isChangyuSave"]').click());
+    await choose(7);
+    await choose(11);
+    await click("tournament:1");
+    await click("more:2");
+    assert.match(await meter(), /4 \/ 4 次/);
+    assert.equal(await run(() => document.querySelectorAll("[data-dungeon]:disabled").length), 9);
+    assert(await run(() => [...document.querySelectorAll('[data-do^="more:"]')].every((el) => el.disabled)));
+    assert(await run(() => document.querySelector('[data-setting="isChangyuSave"]').checked));
+    assert(
+      await run(() => {
+        const m = document.querySelector("#modal"),
+          left = document.querySelector("#dungeonChoices");
+        return (
+          m.scrollWidth === m.clientWidth &&
+          m.scrollHeight <= m.clientHeight + 1 &&
+          left.scrollWidth === left.clientWidth &&
+          left.scrollHeight <= left.clientHeight + 1
+        );
+      }),
+    );
+    if (scene === "dungeons") return shot();
+    await click("fewer:2");
+    await choose(0);
+    assert.match(await meter(), /4 \/ 4 次/);
+    await choose(0);
+    await click("more:2");
+    await click("commit");
+    await click("view:home");
+    const titles = await run(() =>
+      [...document.querySelectorAll("#queue .row strong")].map((el) => el.textContent),
+    );
+    assert.equal(titles.filter((t) => t === "副本").length, 1);
+    const items = () => run(() => p().queue.filter((t) => def(t.name).family === "副本"));
+    const chosen = await items();
+    assert.equal(chosen.length, 3);
+    assert.equal(chosen.find((t) => t.name === "厂狱").settings.isChangyuSave, true);
+    assert.equal(chosen.find((t) => t.name === "武林大会").value, "登峰-2次");
+    await run(() => document.querySelector('input[aria-label="副本"]').click());
+    await wait(120);
+    assert((await items()).every((t) => !t.enabled));
+    const idx = await run(() => p().queue.findIndex((t) => def(t.name).family === "副本"));
+    await click("edit:" + idx);
+    assert(await run(() => !document.querySelector("#dungeonActive").checked));
+    assert.match(await meter(), /4 \/ 4 次/);
+    await click("commit");
+    assert((await items()).every((t) => !t.enabled));
+    await click("edit:" + idx);
+    await click("clearDungeons");
+    await click("dismiss");
+    assert.equal((await items()).length, 3);
+    await run(() => document.querySelector('input[aria-label="副本"]').click());
+    await wait(120);
+    await click("start");
+    const text = await run(() => document.querySelector("#modal").innerText);
+    assert.match(text, /副本已安排 4 \/ 4 次/);
+    assert.match(text, /武林大会.*登峰-2次/);
+    await click("dismiss");
+  }
   async function checkEscort() {
     await click("view:grid");
     await run(() => {
@@ -233,13 +565,17 @@ module.exports = async function testDesktop(win) {
         .click(),
     );
     await ready('[data-do="escort:self"][aria-pressed="true"]');
+    await input('[data-setting="escortMarkUp"]', 90);
+    await run(() => document.querySelector('[data-setting="isFastEscort"]').click());
     await click("escort:partner");
+    assert(await run(() => document.querySelector("#taskFields").hidden));
     assert.match(await run(() => document.querySelector("#escortMode").innerText), /没有出战标的 90 级/);
     if (scene === "escort") return shot();
     await click("commit");
     await click("view:home");
     assert.match(await run(() => document.querySelector("#queue").innerText), /伙伴运镖/);
     const index = await run(() => p().queue.findIndex((t) => t.name === "运镖"));
+    assert.equal(await run(() => p().queue.find((t) => t.name === "运镖").settings), undefined);
     await click("edit:" + index);
     await ready('[data-do="escort:partner"][aria-pressed="true"]');
     await click("escort:self");
@@ -249,7 +585,13 @@ module.exports = async function testDesktop(win) {
     await click("dismiss");
     await click("edit:" + index);
     await click("escort:self");
+    await input('[data-setting="escortMarkUp"]', 90);
+    await input('[data-setting="escortMarkUpExt"]', 50);
     await click("commit");
+    assert.deepEqual(await run(() => p().queue.find((t) => t.name === "运镖").settings), {
+      escortMarkUp: 90,
+      escortMarkUpExt: 50,
+    });
     assert.match(await run(() => document.querySelector("#queue").innerText), /亲自运镖/);
   }
   async function checkShop() {
@@ -373,6 +715,12 @@ module.exports = async function testDesktop(win) {
     await run(async () => {
       await document.fonts.ready;
       await Promise.all([...document.images].map((img) => img.decode()));
+      for (const a of document.getAnimations()) if (a instanceof CSSTransition) a.finish();
+    });
+    // The hidden compositor may still be showing the previous tab. Request
+    // a frame after the final interaction before reading the scene.
+    await wc.capturePage().catch((e) => {
+      if (!/UnknownVizError/.test(e.message)) throw e;
     });
     wc.invalidate();
     await wait(320);
@@ -427,6 +775,9 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   if (scene === "home") return shot();
+  if (["puppet", "hunt"].includes(scene)) return checkTraining();
+  if (["travel", "formations", "trial", "tea"].includes(scene)) return checkOptions();
+  if (scene === "dungeons") return checkDungeons();
   if (scene === "vitals") return checkVitals();
   if (scene === "escort") return checkEscort();
   if (scene === "shop") return checkShop();
@@ -479,13 +830,13 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   await click("view:grid");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 71);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 60);
   await checkLibrary();
   await click("cadence:loop");
   assert.equal(await run(() => document.querySelectorAll(".card").length), 26);
   assert.equal(await run(() => document.querySelectorAll(".card .singleLabel").length), 0);
   await click("cadence:once");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 45);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 34);
   await click("cadence:all");
   await run(() => {
     const f = document.querySelector("#search");
@@ -638,6 +989,9 @@ module.exports = async function testDesktop(win) {
   await checkShop();
   await checkVitals();
   await checkEscort();
+  await checkTraining();
+  await checkOptions();
+  await checkDungeons();
   await checkQueueScroll();
   console.log("PASS desktop");
 };

@@ -345,6 +345,7 @@ async function viewModel(tasks = [], queue) {
     setTimeout() {},
     clearTimeout() {},
   });
+  vm.runInContext(fs.readFileSync(require.resolve("../app/ui/dungeons.js"), "utf8"), ui);
   vm.runInContext(fs.readFileSync(require.resolve("../app/ui/ui.js"), "utf8"), ui);
   await new Promise((resolve) => setImmediate(resolve));
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };
@@ -453,14 +454,16 @@ test("home settings only modify the selected plan and retain an existing checkpo
     scheduled: false,
     at: "08:00",
   };
-  dialog.querySelectorAll = () =>
-    Object.entries(draft).map(([basic, value]) => ({
-      dataset: { basic },
-      type: typeof value === "boolean" ? "checkbox" : "text",
-      value,
-      checked: value,
-    }));
-  dialog.querySelector = node;
+  dialog.querySelectorAll = (selector) =>
+    selector !== "[data-basic]"
+      ? []
+      : Object.entries(draft).map(([basic, value]) => ({
+          dataset: { basic },
+          type: typeof value === "boolean" ? "checkbox" : "text",
+          value,
+          checked: value,
+        }));
+  dialog.querySelector = (selector) => (selector === "input:invalid" ? null : node(selector));
   Object.assign(node('[data-basic="at"]'), { validity: { valid: true }, reportValidity: () => true });
   await ui.action("basics");
   assert.match(node(".basicHint").textContent, /断点会保留/);

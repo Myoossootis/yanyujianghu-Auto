@@ -5,6 +5,7 @@ const { Session } = require("./session.cjs");
 const { discover, Device } = require("./adb.cjs");
 const { createReader } = require("./vitals.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
+const Dungeons = require("./ui/dungeons.js");
 const { verify, sourcePath } = require("./shute.cjs");
 const {
   initial,
@@ -153,6 +154,10 @@ function start(mode) {
   let trip = !standalone && mode !== "inspect" && state.checkpoints[p.id];
   // Only a saved run can supply the escort cursor. Never read it from the editor.
   delete p.pendingEscort;
+  delete p.pendingRound;
+  const dungeonKey = Dungeons.key(p);
+  p.dungeonToday = state.dungeonLedger?.[dungeonKey];
+  if (mode === "resume" && trip?.round) p.pendingRound = trip.round;
   if (mode === "resume" && trip?.escort) p.pendingEscort = trip.escort;
   if (trip && mode !== "resume") trip.startedAt = began;
   let progressed = false;
@@ -211,18 +216,30 @@ function start(mode) {
       case "log":
         log(e.text);
         return;
+      case "round":
       case "escort": {
-        if (!trip || trip.current?.name !== "运镖") throw Error("当前运镖断点已失效");
-        const next = { ...state, checkpoints: { ...state.checkpoints, [p.id]: { ...trip, escort: e.info } } };
+        const name = e.type === "escort" ? "运镖" : e.info.name;
+        if (!trip || trip.current?.name !== name) throw Error("当前任务断点已失效");
+        const next = {
+          ...state,
+          checkpoints: { ...state.checkpoints, [p.id]: { ...trip, [e.type]: e.info } },
+        };
+        if (e.type === "round" && Dungeons.names.includes(name)) {
+          e.dungeonToday = Dungeons.record(state.dungeonLedger?.[dungeonKey]);
+          next.dungeonLedger = { ...state.dungeonLedger, [dungeonKey]: e.dungeonToday };
+        }
         if (!offline) save(data, next);
         state = next;
         trip = state.checkpoints[p.id];
         emit(e);
+        if (e.dungeonToday)
+          log(name + " · 已进本，本机今日 " + e.dungeonToday.used + " / " + Dungeons.limit + " 次");
         return true;
       }
       case "checkpoint": {
         if (mode === "inspect") return;
         const pending = state.checkpoints[p.id];
+        if (pending.round?.name === e.name && !e.point) delete pending.round;
         if (e.name === "运镖" && !e.point) delete pending.escort;
         pending.points.push(e.checkpoint);
         if (e.point) {

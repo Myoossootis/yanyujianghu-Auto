@@ -51,6 +51,7 @@ const checked = (b) => (b ? "checked" : "");
 const request = window.desk.request;
 let state,
   tasks = [],
+  travelFields = [],
   problem,
   view = "home",
   group = "全部",
@@ -136,12 +137,13 @@ function notify(text) {
   $("#toast").style.display = "block";
   toastTimer = setTimeout(() => ($("#toast").style.display = "none"), 3200);
 }
-function show(title, body, actions, wide = false) {
+function show(title, body, actions, wide = false, tools = "") {
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
     '<div class="bar"><h2>' +
     esc(title) +
     "</h2>" +
+    tools +
     (ask ? "" : tool("dismiss", "close", "关闭")) +
     "</div>" +
     body +
@@ -158,7 +160,7 @@ modal.addEventListener("cancel", (e) => {
   if (ask) e.preventDefault();
 });
 function take(info) {
-  ({ state, tasks, problem } = info);
+  ({ state, tasks, travelFields = [], problem } = info);
   render();
 }
 async function save() {
@@ -194,6 +196,10 @@ function tile(d) {
   return '<span class="tile ' + klass + '">' + icon(key) + "</span>";
 }
 function detail(t, d) {
+  return [baseDetail(t, d), ...fieldSummary(t, d)].filter(Boolean).join(" · ");
+}
+function baseDetail(t, d) {
+  if (d.hunt || d.training) return taskTrainingDetail(t, d);
   if (t.name === "运镖")
     return t.escortMode === "partner"
       ? "伙伴运镖 · 空闲 90 级 · 约 5 分钟后领银"
@@ -212,7 +218,7 @@ function detail(t, d) {
   if (t.name === "定位检查") return "只读识别地图与坐标";
   if (t.name === "世界地图巡检") return "打开世界地图后返回";
   if (t.name === "收取资源") return "傀儡收取 · 需手动确认";
-  const text = d.points.length ? Object.keys(t.selected || {}).length + " 项明细" : d.map;
+  const text = d.points.length ? pointCountText(t, d) : d.map;
   return [text, t.value ?? d.options[0], d.cd ? "冷却 " + d.cd : d.time].filter(Boolean).join("  ·  ");
 }
 function header() {
@@ -274,7 +280,7 @@ function travelSummary(a) {
   const r = a.roleInfo || {};
   return [
     a.ticket ? "优先使用马车票" : "不用马车票",
-    a.carter ? "允许花银两乘车" : "不花银两乘车",
+    a.carter ? "允许花银两乘车（跨 " + (a.travel?.carterThroughCount ?? 2) + " 图起）" : "不花银两乘车",
     a.useJump === false ? "不使用轻功" : a.autoRole !== false ? "自动识别轻功" : r.jump || "不使用轻功",
   ].join(" · ");
 }
@@ -403,9 +409,14 @@ function queue() {
         const s = blockStatus(names);
         const first = blocks[pos - 1]?.loop !== loop;
         const title = loop ? "循环任务" : "一次性任务";
-        const caption = d.family
-          ? ids.map((j) => q[j].name + (q[j].enabled === false && names.length ? "（关）" : "")).join("、")
-          : detail(t, d);
+        const caption =
+          d.family === "副本"
+            ? dungeonCaption(ids.map((j) => q[j]))
+            : d.family
+              ? ids
+                  .map((j) => q[j].name + (q[j].enabled === false && names.length ? "（关）" : ""))
+                  .join("、")
+              : detail(t, d);
         return (
           (first
             ? '<div class="phase ' +
@@ -685,14 +696,22 @@ function cards() {
         const members = d.family ? tasks.filter((x) => x.family === d.family) : [d];
         const names = members.map((x) => x.name);
         const cds = [...new Set(members.map((x) => x.cd))];
-        const caption = d.family ? names.join("、") : d.desc || d.name;
-        const places = d.family
-          ? members.length + " 处可选"
-          : d.name === "采集"
-            ? new Set(d.points.map((x) => x.item)).size + " 种材料"
-            : d.points.length
-              ? d.points.length + " 项可选"
-              : d.map;
+        const caption =
+          d.family === "副本"
+            ? "勾选副本并分配每日 4 次机会，可设置难度、水牢和钥匙。"
+            : d.family
+              ? names.join("、")
+              : d.desc || d.name;
+        const places =
+          d.family === "副本"
+            ? members.length + " 项可选 · 每日 4 次"
+            : d.family
+              ? members.length + " 处可选"
+              : d.name === "采集"
+                ? new Set(d.points.map((x) => x.item)).size + " 种材料"
+                : d.points.length
+                  ? d.points.length + " 项可选"
+                  : d.map;
         if (
           ![
             d.family,
@@ -731,7 +750,15 @@ function cards() {
             ? tag(d.reason, "warn")
             : btn(
                 j < 0 ? "add:" + i : "edit:" + j,
-                d.family ? (j < 0 ? "选择地点" : "修改选择") : j < 0 ? "加入队列" : "已加入",
+                d.family
+                  ? j < 0
+                    ? d.family === "副本"
+                      ? "选择副本"
+                      : "选择地点"
+                    : "修改选择"
+                  : j < 0
+                    ? "加入队列"
+                    : "已加入",
                 d.family ? "tune" : j < 0 ? "plus" : "check",
                 "link",
                 run ? "disabled" : "",
@@ -802,7 +829,7 @@ function roleReadout() {
 function openBasics() {
   show(
     "基础设置",
-    '<div class="basicsBody">' +
+    '<div class="basicsBody"><section data-basics-page="0">' +
       roleReadout() +
       '<div class="basicsGroups"><section><h3>' +
       icon("map") +
@@ -820,28 +847,94 @@ function openBasics() {
       settingSwitch("scheduled", true) +
       '<input type="time" data-basic="at" aria-label="每日启动时间" required value="' +
       esc(p().at || "08:00") +
-      '"></div><div class="basicHint" role="status"></div></div>',
+      '"></div></section>' +
+      moreBasics() +
+      '<div class="basicHint" role="status"></div></div>',
     '<span class="basicPlan">' +
       icon("user") +
       esc(p().name) +
       "</span>" +
       btn("dismiss", "取消") +
       btn("saveBasics", "保存设置", "check", "primary"),
+    false,
+    choicesBar("basicsPage", ["常用设置", "进阶寻路", "战前阵法"], 0),
   );
   modal.className = "basicsModal";
   updateBasics();
+}
+function moreBasics() {
+  const f = p().formations;
+  const names = ["不切换", ...(def("复位阵法")?.options || [])];
+  const rows = tasks
+    .filter((d) => d.fight && !d.reason)
+    .map((d) =>
+      field(
+        esc(d.name),
+        '<select data-formation="' +
+          esc(d.name) +
+          '">' +
+          options(names, f?.tasks[d.name] || names[0]) +
+          "</select>",
+      ),
+    )
+    .join("");
+  return (
+    '<section class="advanced" data-basics-page="1" hidden><h3>跨图距离、移速与地图权限</h3>' +
+    '<div class="advancedGrid">' +
+    optionRows(travelFields, p().travel) +
+    "</div></section>" +
+    '<section class="advanced" data-basics-page="2" hidden><h3>按任务指定阵法<small id="formationStatus"></small></h3>' +
+    '<div class="advancedGrid">' +
+    field(
+      "按任务切换阵法",
+      '<input class="switch" type="checkbox" id="formationOn" ' + checked(f?.enabled) + ">",
+    ) +
+    field(
+      "月底暂停天数",
+      '<input type="number" min="0" max="27" required id="monthEnd" value="' + esc(f?.days ?? 0) + '">',
+      "0 表示不暂停",
+    ) +
+    '</div><small class="puppetHelp">仅影响已指定阵法的战斗任务。伙伴运镖不换阵。需要恢复阵法时，请在队尾添加「复位阵法」。月底暂停也适用于复位。</small>' +
+    '<div class="arraySearch"><input type="search" id="arraySearch" placeholder="搜索任务或阵法" aria-label="搜索任务或阵法"><label class="checkAll"><input type="checkbox" id="arraysInQueue">仅看队列</label></div>' +
+    '<div class="advancedGrid arrayList scroll">' +
+    rows +
+    '</div><small id="arrayEmpty" hidden>没有匹配的战斗任务</small></section>'
+  );
+}
+function filterArrays() {
+  const query = $("#arraySearch").value.trim(),
+    inQueue = $("#arraysInQueue").checked,
+    current = new Set(p().queue.map((t) => t.name));
+  let count = 0;
+  for (const item of modal.querySelectorAll("[data-formation]")) {
+    const name = item.dataset.formation,
+      match = (!inQueue || current.has(name)) && (name.includes(query) || item.value.includes(query));
+    item.closest(".field").hidden = !match;
+    if (match) count++;
+  }
+  $("#arrayEmpty").hidden = count > 0;
+  $(".arrayList").scrollTop = 0;
 }
 function readBasics() {
   const draft = {};
   for (const el of modal.querySelectorAll("[data-basic]")) {
     draft[el.dataset.basic] = el.type === "checkbox" ? el.checked : el.value;
   }
+  draft.travel = readFields(travelFields);
+  const tasks = {};
+  for (const el of modal.querySelectorAll("[data-formation]")) {
+    if (el.selectedIndex > 0) tasks[el.dataset.formation] = el.value;
+  }
+  const enabled = $("#formationOn").checked,
+    days = $("#monthEnd").valueAsNumber;
+  draft.formations = enabled || days || Object.keys(tasks).length ? { enabled, days, tasks } : undefined;
   return draft;
 }
 function basicsChanges(a, draft) {
   const execution =
     ["ticket", "carter", "key", "small"].some((k) => !!a[k] !== draft[k]) ||
-    ["autoRole", "useJump"].some((k) => (a[k] !== false) !== draft[k]);
+    ["autoRole", "useJump"].some((k) => (a[k] !== false) !== draft[k]) ||
+    ["travel", "formations"].some((k) => JSON.stringify(a[k]) !== JSON.stringify(draft[k]));
   const time = (a.at || "08:00") !== draft.at;
   return {
     execution,
@@ -851,8 +944,21 @@ function basicsChanges(a, draft) {
 }
 function updateBasics() {
   const draft = readBasics();
+  const count = Object.keys(draft.formations?.tasks || {}).length;
+  $("#formationStatus").textContent =
+    (draft.formations?.enabled ? "已开启" : "已关闭") + " · 指定 " + count + " 项";
   const { execution, changed, confirm } = basicsChanges(p(), draft);
   const warnings = [];
+  const invalid = modal.querySelector("input:invalid");
+  if (invalid) {
+    const title = invalid.closest(".field")?.querySelector("span")?.firstChild.textContent || "时间";
+    warnings.push(
+      "请核对" +
+        title +
+        (invalid.type === "number" ? "，范围 " + invalid.min + " 至 " + invalid.max : "") +
+        "。",
+    );
+  }
   if (state.checkpoints[p().id] && execution)
     warnings.push("断点会保留。只有设置与中断时一致，才能继续原行程。");
   if (confirm) warnings.push("下一步请确认每日计划。取消确认会保留设置并关闭定时。");
@@ -863,14 +969,14 @@ function updateBasics() {
   const scan = modal.querySelector('[data-do="recognize"]');
   scan.disabled = changed;
   scan.title = changed ? "请先保存或取消设置修改" : "只查看角色与轻功面板，不更换功法";
-  commit.disabled = !changed || !modal.querySelector('[data-basic="at"]').validity.valid;
+  commit.disabled = !changed || !!modal.querySelector("input:invalid");
   commit.innerHTML = icon("check") + (confirm ? "保存并核对计划" : "保存设置");
 }
 async function saveBasics() {
   const a = p(),
     draft = readBasics();
   const { execution, changed, confirm } = basicsChanges(a, draft);
-  if (!changed || !modal.querySelector('[data-basic="at"]').reportValidity()) return;
+  if (!changed || modal.querySelector("input:invalid")) return;
   if (confirm && !enabled().length) return notify("请先在队列中勾选要定时运行的任务");
   modal.querySelector('[data-do="saveBasics"]').disabled = true;
   Object.assign(a, draft, { scheduled: draft.scheduled && !confirm });
@@ -930,6 +1036,7 @@ function settings() {
     settingSwitch("ticket") +
     settingSwitch("carter") +
     settingSwitch("key") +
+    field("进阶寻路与战前阵法", btn("basics", "基础设置", "tune")) +
     '</section><section class="panel"><h2>每日计划</h2>' +
     settingSwitch("scheduled") +
     field("本机时间", '<input type="time" data-prop="at" value="' + esc(a.at) + '">') +
@@ -1035,6 +1142,171 @@ function modeButtons(loop, index, label) {
     "</div>"
   );
 }
+function dungeonUsage() {
+  return Dungeons.usage(state.dungeonLedger?.[Dungeons.key(p())]);
+}
+function dungeonCaption(list) {
+  const active = list.filter((t) => t.enabled !== false);
+  const shown = active.length ? active : list;
+  return (
+    (active.length ? "" : "未启用 · ") +
+    shown.reduce((sum, t) => sum + Dungeons.count(t), 0) +
+    "/4 次 · " +
+    shown
+      .map(
+        (t) =>
+          t.name +
+          (t.name === "武林大会" ? "·" + (t.value || "追忆").slice(0, 2) : "") +
+          " ×" +
+          Dungeons.count(t),
+      )
+      .join("、")
+  );
+}
+function dungeonEditor(d, i) {
+  const list = p().queue.filter((t) => def(t.name)?.family === "副本");
+  editing = {
+    d,
+    i,
+    dungeons: structuredClone(list),
+    key: !!p().key,
+    active: !list.length || list.some((t) => t.enabled !== false),
+  };
+  show(
+    "副本",
+    '<div class="quotaBar"><div id="dungeonMeter"></div><strong id="dungeonQuota" aria-live="polite"></strong><span></span></div><div class="dungeonGrid"><section><div class="pickHead">可选副本<small>每项 1–3 次</small></div><div id="dungeonChoices" class="scroll"></div></section>' +
+      '<section><div class="pickHead">执行清单' +
+      btn("clearDungeons", "清空", "", "link") +
+      '</div><div id="dungeonList" class="scroll"></div></section></div>' +
+      '<small class="dungeonNote">按清单顺序执行。多次挑战会按 shute 流程重置副本。仅统计本机确认进本的次数，手动完成的请自行扣除。</small>',
+    '<label class="checkAll"><input id="dungeonActive" type="checkbox">启用本组</label>' +
+      btn("dismiss", "取消") +
+      btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
+  );
+  modal.className = "dungeonModal";
+  renderDungeons();
+}
+function renderDungeons() {
+  const { dungeons: list, active } = editing;
+  const quota = list.reduce((n, t) => n + Dungeons.count(t), 0);
+  const left = Dungeons.limit - quota,
+    today = Dungeons.limit - dungeonUsage();
+  const choices = $("#dungeonChoices"),
+    rows = $("#dungeonList");
+  const y = choices.scrollTop,
+    top = rows.scrollTop;
+  $("#dungeonQuota").textContent =
+    "已安排 " + quota + " / 4 次 · " + (left < 0 ? "超出 " + -left + " 次" : "还可分配 " + left + " 次");
+  $("#dungeonQuota").classList.toggle("invalid", left < 0);
+  $("#dungeonMeter").innerHTML = Array.from(
+    { length: Dungeons.limit },
+    (_, i) => '<i class="' + (i < quota ? "filled" : "") + '"></i>',
+  ).join("");
+  $(".quotaBar span").textContent = "本机今日已进 " + dungeonUsage() + " 次 · 余 " + today + " 次";
+  $(".quotaBar span").classList.toggle("invalid", today < quota);
+  choices.innerHTML = Dungeons.names
+    .map((name, index) => {
+      const d = def(name),
+        chosen = list.some((t) => t.name === name);
+      return (
+        '<label class="dungeonChoice' +
+        (chosen ? " selected" : "") +
+        '" title="' +
+        esc(d.desc) +
+        '"><input type="checkbox" data-dungeon="' +
+        index +
+        '" ' +
+        checked(chosen) +
+        (!chosen && left <= 0 ? " disabled" : "") +
+        "><span><strong>" +
+        esc(name) +
+        "</strong><small>" +
+        esc(d.map) +
+        "</small></span></label>"
+      );
+    })
+    .join("");
+  rows.innerHTML =
+    list
+      .map((t, index) => {
+        const d = def(t.name),
+          n = Dungeons.count(t),
+          tournament = t.name === "武林大会";
+        const step = (delta, disabled) =>
+          btn(
+            (delta < 0 ? "fewer:" : "more:") + index,
+            delta < 0 ? "−" : "+",
+            "",
+            "",
+            'aria-label="' +
+              (delta < 0 ? "减少" : "增加") +
+              esc(t.name) +
+              '次数" ' +
+              (disabled ? "disabled" : ""),
+          );
+        const fields = d.fields ? optionRows(d.fields, t.settings) : "";
+        return (
+          '<div class="dungeonEntry"><div class="dungeonCount"><strong>' +
+          esc(t.name) +
+          (t.enabled === false && active ? " · 已停用" : "") +
+          "</strong><div>" +
+          step(-1, n === 1) +
+          "<b>" +
+          n +
+          "</b>" +
+          step(1, n === 3 || left <= 0) +
+          "</div></div>" +
+          (tournament
+            ? '<div class="trainingLine">难度' +
+              choicesBar("tournament", ["追忆", "登峰"], t.value?.startsWith("登峰") ? 1 : 0) +
+              "</div>"
+            : "") +
+          fields +
+          (t.name === "刘氏别院"
+            ? field(
+                "使用顾离的钥匙",
+                '<input type="checkbox" class="switch" id="instanceKey" ' + checked(editing.key) + ">",
+                "与基础设置同步，会消耗钥匙",
+              )
+            : "") +
+          "</div>"
+        );
+      })
+      .join("") || '<div class="empty">' + icon("mount") + "从左侧勾选副本</div>";
+  choices.scrollTop = y;
+  rows.scrollTop = top;
+  const enabledCount = list.filter((t) => t.enabled !== false).length;
+  $("#dungeonActive").checked = active;
+  $("#dungeonActive").indeterminate = enabledCount > 0 && enabledCount < list.length;
+  modal.querySelector('[data-do="commit"]').disabled = !list.length || left < 0;
+}
+function stashDungeonFields() {
+  for (const t of editing.dungeons) {
+    const fields = def(t.name).fields;
+    if (!fields) continue;
+    const values = readFields(fields);
+    if (values) t.settings = values;
+    else delete t.settings;
+  }
+  if ($("#instanceKey")) editing.key = $("#instanceKey").checked;
+}
+function saveDungeons(q) {
+  stashDungeonFields();
+  const list = editing.dungeons;
+  if (!list.length || list.reduce((sum, t) => sum + Dungeons.count(t), 0) > Dungeons.limit) return false;
+  if (list.some((t) => t.name === "刘氏别院")) p().key = editing.key;
+  // Keep old slots (including interleaved non-dungeon tasks) intact.
+  let pos = 0,
+    after = q.length;
+  for (let j = 0; j < q.length; j++) {
+    if (def(q[j].name)?.family !== "副本") continue;
+    if (!list.some((t) => t.name === q[j].name)) q.splice(j--, 1);
+    else q[j] = list[pos++];
+    after = j + 1;
+  }
+  q.splice(after, 0, ...list.slice(pos));
+  return true;
+}
 function familyEditor(d, i) {
   const options = tasks
     .filter((x) => x.family === d.family)
@@ -1114,6 +1386,92 @@ function saveMembers(q, members) {
     }
   }
 }
+function optionRows(fields, values) {
+  return fields
+    .map((f) => {
+      const value = values?.[f.key] ?? f.initial;
+      const attr = ' data-setting="' + esc(f.key) + '" aria-label="' + esc(f.label) + '"';
+      let input;
+      if (f.options?.length <= 5) {
+        return (
+          '<div class="field compactChoice"><span>' +
+          esc(f.label) +
+          '</span><div role="group"' +
+          attr +
+          ">" +
+          choicesBar("field-" + f.key, f.labels, f.options.indexOf(value)) +
+          "</div></div>"
+        );
+      }
+      if (f.options)
+        input = "<select" + attr + ">" + options(f.labels, f.labels[f.options.indexOf(value)]) + "</select>";
+      else if (f.min != null)
+        input =
+          '<input type="number" required' +
+          attr +
+          ' min="' +
+          f.min +
+          '" max="' +
+          f.max +
+          '" step="' +
+          f.step +
+          '" value="' +
+          esc(value) +
+          '">';
+      else input = '<input type="checkbox" class="switch" role="switch"' + attr + " " + checked(value) + ">";
+      return field(esc(f.label), input, esc(f.hint));
+    })
+    .join("");
+}
+function readFields(fields) {
+  const result = {};
+  for (const f of fields) {
+    const el = modal.querySelector('[data-setting="' + f.key + '"]');
+    const index =
+      f.options?.length <= 5
+        ? [...el.querySelectorAll("button")].findIndex((b) => b.getAttribute("aria-pressed") === "true")
+        : el.selectedIndex;
+    const value = f.options ? f.options[index] : f.min != null ? el.valueAsNumber : el.checked;
+    if (value !== f.initial && !el.disabled) result[f.key] = value;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+function syncFields(d, t) {
+  if (!d.fields || editing?.dungeons) return;
+  $("#taskFields").hidden = t.escortMode === "partner";
+  for (const f of d.fields)
+    if (f.requires) {
+      const el = $('[data-setting="' + f.key + '"]');
+      el.disabled = !$('[data-setting="' + f.requires + '"]').checked;
+      if (el.disabled) el.checked = false;
+    }
+}
+function fieldSummary(t, d) {
+  const parts = [];
+  if (d.tea) parts.push(typeof t.teaActor === "number" ? "第 " + t.teaActor + " 位" : t.teaActor || "主角");
+  for (const f of d.fields || []) {
+    const value = t.settings?.[f.key] ?? f.initial;
+    if (f.options) {
+      const label = f.labels[f.options.indexOf(value)];
+      parts.push(
+        f.key.endsWith("TryCount")
+          ? "最多 " + label
+          : f.key === "alchemyDailyNumber"
+            ? "丹方 " + label
+            : label,
+      );
+    } else if (f.min != null) {
+      if (value !== f.initial)
+        parts.push(f.label.replace("（%）", "") + " " + value + (f.label.includes("%") ? "%" : ""));
+    } else if (value || f.initial) {
+      if (f.key === "isDrinkTeaWithLearning") parts.push(value ? "直接喝茶" : "无突破时中断");
+      else parts.push((value ? "" : "不") + f.label);
+    }
+  }
+  const array = p().formations;
+  if (array?.enabled && array.tasks[t.name] && t.escortMode !== "partner") parts.push(array.tasks[t.name]);
+  return parts;
+}
 function escortOptions(t) {
   const partner = t.escortMode === "partner";
   const option = (key, active, title, sub) =>
@@ -1138,13 +1496,219 @@ function escortOptions(t) {
     "</p>"
   );
 }
+function taskTrainingDetail(t, d) {
+  if (d.hunt) {
+    const count = t.beatCount ?? d.hunt.count;
+    return [t.value ?? d.options[0], count + " 组", "预计 " + count * d.hunt.cost + " 体力"].join(" · ");
+  }
+  const x = t.puppet ?? d.training.defaults;
+  return [
+    x.slot ? "第 " + x.slot + " 位" : x.actor,
+    x.kind,
+    x.rounds.join(" + ") + " 具",
+    x.repair === false ? "不修复" : "自动修复",
+  ].join(" · ");
+}
+function huntControls(d, t) {
+  const { cost, count, max } = d.hunt,
+    n = t.beatCount ?? count;
+  return (
+    '<section class="huntBudget"><div class="pair">' +
+    '<label>体力预算<input type="number" id="huntEnergy" min="' +
+    cost +
+    '" max="' +
+    cost * max +
+    '" value="' +
+    n * cost +
+    '"></label>' +
+    '<span>⇄</span><label>打野组数<input type="number" id="huntCount" min="1" max="' +
+    max +
+    '" value="' +
+    esc(n) +
+    '"></label></div>' +
+    '<div class="presets">' +
+    [60, 120, 144, 150, 240].map((x) => btn("budget:" + x, x + " 点")).join("") +
+    '</div><small id="huntInfo" aria-live="polite"></small></section>'
+  );
+}
+function syncHunt(byCount = false) {
+  const { cost, max } = editing.d.hunt,
+    energy = $("#huntEnergy"),
+    count = $("#huntCount");
+  const input = byCount ? count : energy,
+    other = byCount ? energy : count;
+  const valid = input.value !== "" && input.checkValidity() && Number.isInteger(input.valueAsNumber);
+  other.value = valid ? (byCount ? input.valueAsNumber * cost : Math.floor(input.valueAsNumber / cost)) : "";
+  const n = count.valueAsNumber,
+    used = n * cost;
+  const info = $("#huntInfo");
+  info.classList.toggle("invalid", !valid);
+  info.textContent = valid
+    ? energy.valueAsNumber === used
+      ? "每组 " + cost + " 点，预计消耗 " + used + " 点体力。"
+      : "按 " + n + " 整组保存，预计消耗 " + used + " 点体力。"
+    : byCount
+      ? "请填写 1 至 " + max + " 的整数组数。"
+      : "请填写 " + cost + " 至 " + cost * max + " 的整数体力。";
+  for (const button of modal.querySelectorAll('[data-do^="budget:"]'))
+    button.setAttribute(
+      "aria-pressed",
+      String(valid && Number(button.dataset.do.split(":")[1]) === energy.valueAsNumber),
+    );
+  return valid ? n : 0;
+}
+const puppetSets = [[5], [4, 1], [2, 2, 1], [1, 1, 1, 1, 1]];
+function choicesBar(key, labels, active) {
+  return (
+    '<div class="segments">' +
+    labels
+      .map((label, i) =>
+        btn(key + ":" + i, label, "", i === active ? "selected" : "", "aria-pressed=" + (i === active)),
+      )
+      .join("") +
+    "</div>"
+  );
+}
+function actorControls() {
+  const { d, trainee: x, actorMode: mode } = editing;
+  const { actors } = d.training ?? d.tea;
+  const key = d.training ? "puppet" : "tea";
+  const actor =
+    mode === 1
+      ? '<div class="actorGrid scroll">' +
+        actors
+          .map((name, i) =>
+            btn(key + "Actor:" + i, name, "", "", 'aria-pressed="' + (name === x.actor) + '"'),
+          )
+          .join("") +
+        "</div>"
+      : mode === 2
+        ? '<div class="trainingLine"><small>角色列表顺序</small>' +
+          choicesBar(key + "Slot", ["第 1 位", "第 2 位", "第 3 位", "第 4 位"], x.slot - 1) +
+          "</div>"
+        : "";
+  return (
+    '<div class="trainingLine"><b>' +
+    (d.training ? "训练角色" : "喝茶角色") +
+    "</b>" +
+    choicesBar(key + "Mode", ["主角", "伙伴", "按位置"], mode) +
+    "</div>" +
+    actor
+  );
+}
+function puppetControls() {
+  const { d, trainee: x, rounds } = editing;
+  const { kinds } = d.training;
+  return (
+    actorControls() +
+    '<div class="trainingLine"><b>训练类型</b>' +
+    choicesBar("puppetKind", kinds, kinds.indexOf(x.kind)) +
+    "</div>" +
+    '<div class="trainingLine"><b>每轮数量</b><small id="roundInfo" aria-live="polite"></small></div>' +
+    '<div class="presets">' +
+    puppetSets.map((set, i) => btn("puppetSet:" + i, set.join(" + "))).join("") +
+    "</div>" +
+    '<div class="rounds">' +
+    rounds
+      .map(
+        (n, i) =>
+          "<label>第 " +
+          (i + 1) +
+          ' 轮<input type="number" data-round="' +
+          i +
+          '" min="0" max="5" value="' +
+          esc(n) +
+          '"></label>',
+      )
+      .join("") +
+    "</div>" +
+    '<label id="puppetWarning" hidden><input type="checkbox" id="roundAck"><span></span></label>' +
+    '<small class="puppetHelp">填 0 跳过该轮。优先选普通版，其次选改型。</small>'
+  );
+}
+function checkRounds() {
+  const a = editing.rounds,
+    ns = a.filter((n) => n > 0),
+    sum = ns.reduce((s, n) => s + n, 0);
+  const invalid = a.some((n) => !Number.isInteger(n) || n < 0 || n > 5) || !sum;
+  const notes = [];
+  if (sum > 5) notes.push("总数超过 5 具");
+  if (ns.length > 1 && ns.at(-1) !== 1) notes.push("使用改型时末轮建议只打 1 具");
+  const warn = notes.length > 0 && !invalid;
+  $("#puppetWarning").hidden = !warn;
+  $("#puppetWarning span").textContent = notes.join("，") + "。确认按此配置训练";
+  const info = $("#roundInfo");
+  info.classList.toggle("invalid", invalid || warn);
+  info.textContent = invalid ? "每轮填 0 至 5，至少训练 1 具" : ns.length + " 轮 · 共 " + sum + " 具";
+  for (const [i, set] of puppetSets.entries())
+    $('[data-do="puppetSet:' + i + '"]').setAttribute(
+      "aria-pressed",
+      String(!invalid && set.join() === ns.join()),
+    );
+  return invalid ? null : ns;
+}
+function changeTraining(key, index) {
+  const { d, trainee: x } = editing;
+  if (key.endsWith("Mode")) {
+    editing.actorMode = index;
+    x.slot = index === 2 ? x.slot || 1 : 0;
+    if (index !== 1) x.actor = "主角";
+  }
+  if (key.endsWith("Actor")) x.actor = (d.training ?? d.tea).actors[index];
+  if (key.endsWith("Slot")) x.slot = index + 1;
+  if (key === "puppetKind") x.kind = d.training.kinds[index];
+  if (key === "puppetSet") editing.rounds = Array.from({ length: 5 }, (_, j) => puppetSets[index][j] ?? 0);
+  const top = $(".actorGrid")?.scrollTop;
+  if (d.tea) $("#teaControls").innerHTML = actorControls();
+  else $("#puppetControls").innerHTML = puppetControls();
+  if (top && $(".actorGrid")) $(".actorGrid").scrollTop = top;
+  if (d.training) checkRounds();
+  $('[data-do="' + key + ":" + index + '"]')?.focus({ preventScroll: true });
+}
+function saveTraining(d, t) {
+  if (d.hunt) {
+    const count = syncHunt();
+    if (!count) return notify("请核对打野体力与组数");
+    if (count === d.hunt.count) delete t.beatCount;
+    else t.beatCount = count;
+  }
+  if (d.training) {
+    const rounds = checkRounds();
+    if (!rounds) return notify("请核对各轮傀儡数量");
+    const x = editing.trainee;
+    if (editing.actorMode === 1 && !d.training.actors.includes(x.actor)) return notify("请选择一位训练伙伴");
+    const settings = { actor: x.actor, slot: x.slot, kind: x.kind, rounds };
+    if (!$("#puppetRepair").checked) settings.repair = false;
+    if (!$("#puppetWarning").hidden) {
+      if (!$("#roundAck").checked) {
+        $("#roundAck").focus();
+        return false;
+      }
+      settings.confirmed = true;
+    }
+    if (JSON.stringify(settings) === JSON.stringify(d.training.defaults)) delete t.puppet;
+    else t.puppet = settings;
+  }
+  return true;
+}
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
+  if (d.family === "副本") return dungeonEditor(d, i);
   if (d.family) return familyEditor(d, i);
   const t = i < 0 ? { name: d.name, enabled: true, selected: {} } : structuredClone(p().queue[i]);
   t.selected ??= {};
   editing = { d, t, i };
+  if (d.training || d.tea) {
+    const x = (editing.trainee = d.tea
+      ? {
+          actor: typeof t.teaActor === "string" ? t.teaActor : "主角",
+          slot: typeof t.teaActor === "number" ? t.teaActor : 0,
+        }
+      : structuredClone(t.puppet ?? d.training.defaults));
+    editing.actorMode = x.slot ? 2 : x.actor === "主角" ? 0 : 1;
+    if (d.training) editing.rounds = Array.from({ length: 5 }, (_, j) => x.rounds[j] ?? 0);
+  }
   if (d.name === "采集") return routeEditor();
   const multi = d.points.length > 0;
   show(
@@ -1156,17 +1720,33 @@ function edit(d, i = -1) {
         '</div><div id="escortMode">' +
         escortOptions(t) +
         "</div>"
-      : multi
-        ? ""
-        : "<p>" +
-          esc(d.desc || d.name) +
-          '</p><div class="title">' +
-          [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
-            .filter(Boolean)
-            .map((x) => tag(x))
-            .join("") +
-          (d.repeatable ? "" : tag("一次性", "idle")) +
-          "</div><br>") +
+      : d.training
+        ? '<div class="title">' +
+          tag("泰安镇 · 6, 40") +
+          tag("一次性", "idle") +
+          '</div><section id="puppetControls">' +
+          puppetControls() +
+          "</section>" +
+          field(
+            "训练后自动修复",
+            '<input type="checkbox" class="switch" role="switch" id="puppetRepair" ' +
+              checked(t.puppet?.repair !== false) +
+              ">",
+            "尝试修复傀儡，可能消耗材料",
+          )
+        : d.hunt
+          ? '<div class="title">' + tag("每组 6 体力") + tag("一次性", "idle") + "</div><br>"
+          : multi
+            ? ""
+            : "<p>" +
+              esc(d.desc || d.name) +
+              '</p><div class="title">' +
+              [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
+                .filter(Boolean)
+                .map((x) => tag(x))
+                .join("") +
+              (d.repeatable ? "" : tag("一次性", "idle")) +
+              "</div><br>") +
       (d.repeatable
         ? '<div class="modeRow"><div>执行方式<small>循环会按冷却重复，直到手动停止</small></div><div id="taskMode">' +
           modeButtons(t.loop, null, t.name) +
@@ -1174,10 +1754,21 @@ function edit(d, i = -1) {
         : "") +
       (d.options.length
         ? field(
-            "执行选项",
+            d.hunt
+              ? "打野地图"
+              : d.name === "弹琴"
+                ? "曲谱"
+                : d.name === "复位阵法"
+                  ? "目标阵法"
+                  : d.group === "副本"
+                    ? "副本次数"
+                    : "执行选项",
             '<select id="option">' + options(d.options, t.value ?? d.options[0]) + "</select>",
           )
         : "") +
+      (d.hunt ? huntControls(d, t) : "") +
+      (d.tea ? '<section id="teaControls">' + actorControls() + "</section>" : "") +
+      (d.fields ? '<section id="taskFields">' + optionRows(d.fields, t.settings) + "</section>" : "") +
       (multi ? pickEditor(d) : "") +
       (!multi && confirmationHints[d.name]
         ? '<div class="notice">' + confirmationHints[d.name] + "</div>"
@@ -1186,6 +1777,16 @@ function edit(d, i = -1) {
       btn("dismiss", "取消") +
       btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
   );
+  if (d.hunt) syncHunt();
+  syncFields(d, t);
+  if (d.training || d.tea) {
+    modal.className = "puppetModal";
+    if (d.training) {
+      checkRounds();
+      $("#roundAck").checked = editing.trainee.confirmed === true;
+    }
+    $('.actorGrid [aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+  }
   if (d.points.length) {
     modal.className = "pickModal";
     points();
@@ -1196,15 +1797,46 @@ function edit(d, i = -1) {
     };
   }
 }
+function pointCountText(t, d) {
+  const ids = Object.keys(t.selected || {});
+  if (d.name !== "木人") return ids.length + " 项明细";
+  const n = ids.filter((i) => d.points[i] && pointAvailable(d, d.points[i])).length;
+  return n + " 处木人 · 按门派筛选";
+}
+function pointAvailable(d, x) {
+  const plan = p(),
+    guild = plan.roleInfo?.guild;
+  if (x.guild && x.guild !== guild) return false;
+  if (x.requires && !plan.travel?.[x.requires]) return false;
+  return !(d.name === "宰杀" && guild === "太乙教" && x.item === "猪");
+}
 function pickEditor(d) {
-  editing.maps = ["", ...new Set(d.points.map((x) => x.map))];
+  let excluded = 0;
+  if (d.name === "木人") {
+    for (const i of Object.keys(editing.t.selected)) {
+      if (d.points[i] && !pointAvailable(d, d.points[i])) {
+        delete editing.t.selected[i];
+        excluded++;
+      }
+    }
+  }
+  editing.maps = ["", ...new Set(d.points.filter((x) => pointAvailable(d, x)).map((x) => x.map))];
   editing.place = 0;
   const shopping = d.name === "购物";
+  const tips = {
+    木人: "仅列出通用点和已识别门派的木人。切换角色后请重新识别。",
+    贝壳: "在基础设置的进阶寻路中开启鸣沙岛可增加 2 处点位。",
+    鱼群: "在基础设置的进阶寻路中开启西霞岛以东可增加 2 处点位。",
+  };
   return (
     '<div class="pickTop"><input id="pointSearch" type="search" placeholder="' +
     (shopping ? "搜索商品、商店或地图" : "搜索地图、资源或坐标") +
     '"><small>' +
-    esc(confirmationHints[d.name] || d.desc || d.name) +
+    esc(
+      excluded
+        ? "已排除其他门派的 " + excluded + " 处木人，保存时只保留当前清单。"
+        : tips[d.name] || confirmationHints[d.name] || d.desc || d.name,
+    ) +
     "</small></div>" +
     '<div class="pickGrid"><section><div class="pickHead">地图</div><div class="scroll" id="pickMaps"></div></section>' +
     '<section><div class="pickHead"><label class="checkAll"><input type="checkbox" id="pickAll"><span id="pickCount"></span></label>' +
@@ -1253,6 +1885,7 @@ function renderPickRows() {
   editing.counts = new Map();
   editing.filtered = new Set();
   d.points.forEach((x, i) => {
+    if (!pointAvailable(d, x)) return;
     const name = [x.map, x.site.replace("_", ","), x.item].join(" ");
     if (!words.every((w) => name.includes(w))) return;
     editing.filtered.add(i);
@@ -1314,6 +1947,7 @@ function pointSummary() {
         return (
           '<div class="picked"><div class="details"><strong>' +
           esc(x.item) +
+          (pointAvailable(d, x) ? "" : " · 当前不可用") +
           (x.price != null ? " × " + t.selected[i] : "") +
           "</strong><small>" +
           esc(x.map + " · " + x.site.replace("_", ", ")) +
@@ -1409,6 +2043,7 @@ function points() {
 }
 function taskPreview(t) {
   const d = def(t.name);
+  if (d.training || d.hunt) return esc(t.name + " · " + detail(t, d));
   if (t.name === "运镖") return esc(detail(t, d));
   if (t.name === "采集")
     return (
@@ -1423,13 +2058,32 @@ function taskPreview(t) {
       "</small>"
     );
   const parts = [t.name];
-  if (d.options.length) parts.push(t.value ?? d.options[0]);
-  if (d.points.length) parts.push(Object.keys(t.selected || {}).length + " 项明细");
+  if (d.family === "副本")
+    parts.push(t.name === "武林大会" ? (t.value ?? d.options[0]) : Dungeons.count(t) + " 次");
+  else if (d.options.length) parts.push(t.value ?? d.options[0]);
+  if (d.points.length) parts.push(pointCountText(t, d));
   if (t.name === "购物") parts.push("全单" + estimate(d, t));
-  return esc(parts.join(" · "));
+  return esc([...parts, ...fieldSummary(t, d)].join(" · "));
 }
 function reviewNotice(discard = false) {
   const pending = state.checkpoints[p().id];
+  const rounds = pending?.round;
+  let progress = "";
+  if (rounds) {
+    const unit = rounds.name === "打野" ? "组" : "轮";
+    progress =
+      '<div class="notice">' +
+      esc(rounds.name) +
+      " · 已计入 " +
+      esc(rounds.used) +
+      " / " +
+      esc(rounds.total) +
+      " " +
+      unit +
+      "。" +
+      (discard ? "重新开始会重置进度，请先核对消耗。" : "继续时会跳过已计入的部分，请核对最后一次的结果。") +
+      "</div>";
+  }
   const trip = pending?.escort;
   const note = trip
     ? '<div class="notice">' +
@@ -1445,8 +2099,9 @@ function reviewNotice(discard = false) {
       ? '<div class="notice">本断点没有伙伴派出记录。若已另行完成，请放弃断点，避免再次接镖。</div>'
       : "";
   const records = Object.values(state.checkpoints[p().id]?.review || {}).flat();
-  if (!records.length) return note;
+  if (!records.length) return progress + note;
   return (
+    progress +
     note +
     '<div class="notice"><strong>请在游戏内核对以下操作</strong><br>' +
     (discard
@@ -1459,6 +2114,11 @@ function reviewNotice(discard = false) {
 }
 function confirmRun(mode) {
   const list = enabled();
+  const requested = Dungeons.total(list);
+  if (requested > Dungeons.limit) {
+    const i = p().queue.findIndex((t) => def(t.name)?.family === "副本");
+    return edit(def(p().queue[i].name), i);
+  }
   const once = list.filter((t) => !t.loop),
     loops = list.filter((t) => t.loop);
   const reminders = list.map((t) => confirmationHints[t.name]).filter(Boolean);
@@ -1479,7 +2139,17 @@ function confirmRun(mode) {
       p().port +
       "<br>" +
       esc(travelSummary(p())) +
+      (requested
+        ? "<br>副本已安排 " +
+          requested +
+          " / 4 次，本机今日已进 " +
+          dungeonUsage() +
+          " 次，达到上限会跳过剩余副本"
+        : "") +
       (p().key ? "<br>允许在刘氏别院使用钥匙" : "") +
+      (p().formations?.enabled && p().formations.days
+        ? "<br>月底最后 " + esc(p().formations.days) + " 天暂停换阵"
+        : "") +
       (mode === "scheduled" ? "<br>每日 " + esc(p().at) + " 启动，存在未完成记录时跳过" : "") +
       (pending?.startedAt
         ? "<br>开始于 " + esc(new Date(pending.startedAt).toLocaleString("zh-CN", { hour12: false }))
@@ -1534,6 +2204,24 @@ function picture(area) {
 async function change(e) {
   const el = e.target,
     { toggle, prop, point, qty, bulk } = el.dataset;
+  if (el.dataset.dungeon != null || el.id === "dungeonActive") {
+    stashDungeonFields();
+    const list = editing.dungeons;
+    if (el.id === "dungeonActive") {
+      editing.active = el.checked;
+      for (const t of list) t.enabled = el.checked;
+    } else {
+      const name = Dungeons.names[Number(el.dataset.dungeon)];
+      if (el.checked) {
+        if (list.reduce((n, t) => n + Dungeons.count(t), 0) < Dungeons.limit)
+          list.push({ name, enabled: editing.active });
+      } else editing.dungeons = list.filter((t) => t.name !== name);
+    }
+    renderDungeons();
+    if (el.dataset.dungeon != null && el.checked)
+      $("#dungeonList").scrollTop = $("#dungeonList").scrollHeight;
+    return;
+  }
   if (el.id === "memberAll") {
     for (const member of editing.members) member.chosen = el.checked;
     renderMembers();
@@ -1571,6 +2259,17 @@ async function change(e) {
     return;
   }
   if (run) return;
+  if (
+    el.checked &&
+    (bulk === "all" || bulk === "once" || (toggle != null && def(p().queue[toggle].name)?.family === "副本"))
+  ) {
+    const q = p().queue;
+    if (q.reduce((n, t) => n + Dungeons.count(t), 0) > Dungeons.limit) {
+      queue();
+      const i = q.findIndex((t) => def(t.name)?.family === "副本");
+      return edit(def(q[i].name), i);
+    }
+  }
   if (el.id === "profile") {
     state.active = Number(el.value);
     status = {};
@@ -1775,11 +2474,51 @@ async function action(cmd) {
   }
   if (k === "edit") return edit(def(q[i].name), i);
   if (k === "add") return edit(tasks[i]);
+  if (k === "budget" && editing?.d.hunt) {
+    $("#huntEnergy").value = i;
+    syncHunt();
+    return;
+  }
+  if ((k.startsWith("puppet") && editing?.d.training) || (k.startsWith("tea") && editing?.d.tea))
+    return changeTraining(k, i);
+  if (k.startsWith("field-") || k === "basicsPage") {
+    const group =
+      k === "basicsPage"
+        ? modal.querySelector(".bar .segments")
+        : modal.querySelector('[data-setting="' + k.slice(6) + '"]');
+    if (k === "basicsPage") {
+      for (const section of modal.querySelectorAll("[data-basics-page]"))
+        section.hidden = section.dataset.basicsPage !== s;
+      $(".basicsBody").scrollTop = 0;
+    }
+    for (const [index, b] of [...group.querySelectorAll("button")].entries()) {
+      b.setAttribute("aria-pressed", String(index === i));
+      b.classList.toggle("selected", index === i);
+    }
+    return;
+  }
   if (k === "escort" && editing?.d.name === "运镖") {
     if (s === "partner") editing.t.escortMode = "partner";
     else delete editing.t.escortMode;
     $("#escortMode").innerHTML = escortOptions(editing.t);
+    syncFields(editing.d, editing.t);
     $('#escortMode [aria-pressed="true"]')?.focus?.({ preventScroll: true });
+    return;
+  }
+  if (["clearDungeons", "fewer", "more", "tournament"].includes(k) && editing?.dungeons) {
+    stashDungeonFields();
+    const list = editing.dungeons;
+    if (k === "clearDungeons") editing.dungeons = [];
+    else {
+      const t = k === "tournament" ? list.find((t) => t.name === "武林大会") : list[i];
+      const before = Dungeons.count(t);
+      if (k === "more" && list.reduce((n, t) => n + Dungeons.count(t), 0) >= Dungeons.limit) return;
+      const n = before + (k === "more" ? 1 : k === "fewer" ? -1 : 0);
+      if (n < 1 || n > 3) return;
+      const mode = k === "tournament" ? ["追忆", "登峰"][i] : (t.value || "追忆").toString().slice(0, 2);
+      t.value = t.name === "武林大会" ? mode + "-" + n + "次" : n;
+    }
+    renderDungeons();
     return;
   }
   if (k === "pickMap") {
@@ -1841,11 +2580,33 @@ async function action(cmd) {
   }
   if (k === "commit") {
     const { d, t, i: idx } = editing;
-    if (editing.members) {
+    if (editing.dungeons) {
+      if (!saveDungeons(q)) return notify("请安排 1 至 4 次副本");
+    } else if (editing.members) {
       if (!editing.members.some((m) => m.chosen)) return notify("请先选择地点");
       saveMembers(q, editing.members);
     } else {
       if (d.points.length && !Object.keys(t.selected).length) return notify("请先勾选明细");
+      if (
+        d.points.length &&
+        Object.keys(t.selected).some((i) => !d.points[i] || !pointAvailable(d, d.points[i]))
+      )
+        return notify("请先移除不可用点位，或核对角色门派和进阶寻路设置");
+      if ((d.hunt || d.training) && !saveTraining(d, t)) return;
+      if (d.fields) {
+        const partner = t.escortMode === "partner";
+        if (!partner && $("#taskFields input:invalid"))
+          return $("#taskFields input:invalid").reportValidity();
+        const values = !partner && readFields(d.fields);
+        if (values) t.settings = values;
+        else delete t.settings;
+      }
+      if (d.tea) {
+        const { actor, slot } = editing.trainee;
+        if (editing.actorMode === 1 && !d.tea.actors.includes(actor)) return notify("请选择一位喝茶伙伴");
+        if (slot || actor !== "主角") t.teaActor = slot || actor;
+        else delete t.teaActor;
+      }
       if (d.options.length) t.value = d.options[$("#option").selectedIndex];
       if (idx < 0) q.push(t);
       else q[idx] = t;
@@ -1892,6 +2653,16 @@ async function action(cmd) {
   if (invalidated) notify("队列或设备已更改，请重新启用每日计划");
 }
 function event(e) {
+  if (e.type === "round") {
+    const { name, used, total } = e.info;
+    if (e.dungeonToday) (state.dungeonLedger ??= {})[Dungeons.key(p())] = e.dungeonToday;
+    const text = e.dungeonToday
+      ? name + " · 第 " + used + " / " + total + " 次 · 今日 " + e.dungeonToday.used + " / 4"
+      : name === "打野"
+        ? "第 " + used + " / " + total + " 组 · 预计 " + used * def(name).hunt.cost + " 体力"
+        : "第 " + used + " / " + total + " 轮";
+    status[name] = { state: "current", text };
+  }
   if (e.type === "vitals") {
     updateVitals(e);
     return;
@@ -2030,7 +2801,15 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("change", (e) => change(e).catch((err) => notify(err.message)));
 modal.addEventListener("input", (e) => {
-  if (e.target.dataset.basic) updateBasics();
+  if (e.target.id === "arraySearch" || e.target.id === "arraysInQueue") return filterArrays();
+  if (e.target.id === "huntEnergy" || e.target.id === "huntCount") syncHunt(e.target.id === "huntCount");
+  if (e.target.dataset.round != null) {
+    $("#roundAck").checked = false;
+    editing.rounds[Number(e.target.dataset.round)] = e.target.valueAsNumber;
+    checkRounds();
+  }
+  if (modal.classList.contains("basicsModal")) updateBasics();
+  else if (e.target.dataset.setting && editing?.d) syncFields(editing.d, editing.t);
 });
 window.desk.subscribe(event);
 request("init")

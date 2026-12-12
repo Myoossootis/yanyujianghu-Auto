@@ -625,6 +625,129 @@ header {
 #recoveryText {
   color: var(--green);
 }
+.huntBudget {
+  background: #f5f8f5;
+  padding: 16px;
+  border-radius: 12px;
+}
+.huntBudget .pair,
+.rounds,
+.presets,
+.trainingLine {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.huntBudget .pair label,
+.rounds label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #50665d;
+}
+.huntBudget .pair span {
+  color: var(--muted);
+  margin-top: 24px;
+}
+.huntBudget input,
+.rounds input {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  font-size: 17px;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.presets {
+  gap: 6px;
+}
+.huntBudget .presets {
+  margin: 15px 0 11px;
+}
+.presets button,
+.actorGrid button {
+  font-size: 13px;
+  padding: 7px 5px;
+  flex: 1;
+  min-width: 0;
+}
+.presets button[aria-pressed="true"],
+.actorGrid button[aria-pressed="true"] {
+  background: var(--green);
+  color: white;
+  border-color: var(--green);
+}
+.trainingLine {
+  justify-content: space-between;
+  min-height: 45px;
+  margin: 6px 0;
+}
+.trainingLine .segments button {
+  padding: 6px 10px;
+}
+.rounds {
+  margin: 12px 0;
+}
+.rounds input {
+  text-align: center;
+  padding: 7px 3px;
+}
+.actorGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: 30px;
+  max-height: 116px;
+  gap: 5px;
+  background: #f5f8f5;
+  padding: 8px;
+  border-radius: 10px;
+}
+.actorGrid button {
+  font-size: 12px;
+  padding: 7px 0;
+}
+#puppetWarning:not([hidden]) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: #fcf3e6;
+  color: #875322;
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 13px;
+  margin-bottom: 9px;
+}
+.puppetHelp {
+  display: block;
+  line-height: 1.65;
+}
+.puppetModal[open] {
+  width: min(534px, 92vw);
+}
+.invalid {
+  color: var(--red);
+}
+@media (max-height: 740px) {
+  .puppetModal {
+    padding: 18px 20px;
+  }
+  .puppetModal .trainingLine {
+    min-height: 35px;
+    margin: 4px 0;
+  }
+  .puppetModal .bar,
+  .puppetModal .rounds {
+    margin-bottom: 8px;
+  }
+  .puppetModal .rounds,
+  .puppetModal .buttons {
+    margin-top: 8px;
+  }
+  .actorGrid {
+    max-height: 81px;
+  }
+}
 .escortChoices {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1023,6 +1146,71 @@ dialog.basicsModal[open] {
   min-height: 0;
   overflow-y: auto;
 }
+.advanced {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 16px;
+}
+.advanced h3 {
+  font-size: 14px;
+  padding: 15px 0;
+  color: var(--green);
+  font-weight: 600;
+}
+.advanced h3 small {
+  float: right;
+  font-weight: 400;
+}
+.advancedGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+}
+.advancedGrid.arrayList {
+  max-height: 218px;
+  margin: 10px 0;
+  padding-right: 8px;
+}
+.arraySearch {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  margin-top: 14px;
+}
+.arraySearch input[type="search"] {
+  flex: 1;
+}
+.arrayList .field[hidden] {
+  display: none;
+}
+#arrayEmpty:not([hidden]) {
+  display: block;
+  padding: 8px 0 19px;
+  text-align: center;
+}
+.puppetModal .field:has(#puppetRepair) {
+  padding: 8px 0 0;
+  margin-top: 8px;
+}
+.basicsModal .advancedGrid .field {
+  padding: 10px 0;
+}
+.basicsModal .advancedGrid .field select {
+  width: 149px;
+  margin: 0;
+}
+.advancedGrid .field input[type="number"],
+#taskFields .field input[type="number"] {
+  max-width: 96px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.compactChoice .segments button {
+  padding: 7px 10px;
+}
+#taskFields .field:has(:disabled) {
+  opacity: 0.65;
+}
 .basicsGroups {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1220,7 +1408,8 @@ dialog.pickModal[open] {
   grid-template-rows: minmax(0, 1fr);
   gap: 12px;
 }
-.pickGrid section {
+.pickGrid section,
+.dungeonGrid section {
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1228,11 +1417,152 @@ dialog.pickModal[open] {
   border-radius: 12px;
   overflow: hidden;
 }
-.pickGrid .scroll {
+.pickGrid .scroll,
+.dungeonGrid .scroll {
   flex: 1;
   min-height: 0;
   overflow-anchor: none;
   overscroll-behavior: contain;
+}
+.dungeonModal[open] {
+  width: min(814px, 94vw);
+  display: flex;
+  flex-direction: column;
+}
+.dungeonModal .bar {
+  margin-bottom: 12px;
+}
+.dungeonModal .buttons .checkAll {
+  margin-right: auto;
+}
+.quotaBar,
+.dungeonCount,
+.dungeonCount > div,
+.dungeonChoice,
+#dungeonMeter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.quotaBar {
+  padding: 12px 14px;
+  background: #f0f5f1;
+  color: var(--green);
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+.quotaBar span {
+  margin-left: auto;
+  font-size: 13px;
+}
+#dungeonMeter {
+  gap: 4px;
+}
+#dungeonMeter i {
+  width: 20px;
+  height: 7px;
+  border-radius: 3px;
+  background: #d6e4dc;
+}
+#dungeonMeter .filled {
+  background: var(--green);
+}
+.dungeonGrid {
+  display: grid;
+  grid-template-columns: 1.24fr 1fr;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+  height: 432px;
+  min-height: 0;
+}
+.dungeonGrid .pickHead small {
+  margin-left: auto;
+  font-weight: 400;
+}
+#dungeonChoices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(6, minmax(47px, 1fr));
+  gap: 6px;
+  padding: 10px;
+}
+.dungeonChoice {
+  cursor: pointer;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  gap: 8px;
+}
+.dungeonChoice small {
+  display: block;
+  margin-top: 2px;
+}
+.dungeonChoice.selected {
+  color: var(--green);
+  background: #edf5f0;
+  border-color: #9fc5af;
+}
+.dungeonChoice:has(:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+.dungeonChoice:hover:has(:enabled) {
+  border-color: var(--green);
+}
+#dungeonList {
+  padding: 0 14px;
+}
+.dungeonEntry {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.dungeonEntry:last-child {
+  border-bottom: 0;
+}
+.dungeonCount {
+  justify-content: space-between;
+}
+.dungeonCount button {
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  font-size: 17px;
+}
+.dungeonCount b {
+  min-width: 14px;
+  text-align: center;
+}
+.dungeonEntry .field,
+.dungeonEntry .trainingLine {
+  font-size: 13px;
+  margin: 5px 0 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #f6f8f5;
+  min-height: 34px;
+}
+.dungeonNote {
+  margin-top: 12px;
+  line-height: 1.5;
+}
+@media (max-height: 740px) {
+  .dungeonModal {
+    padding: 16px 20px;
+  }
+  .dungeonModal .buttons {
+    margin-top: 12px;
+  }
+  .dungeonModal .bar {
+    margin-bottom: 8px;
+  }
+  .dungeonGrid {
+    height: 390px;
+  }
+  #dungeonChoices {
+    gap: 4px;
+    padding: 7px;
+  }
 }
 .pickHead {
   min-height: 43px;

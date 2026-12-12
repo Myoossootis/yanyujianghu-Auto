@@ -94,7 +94,12 @@ local("all public actions expand and resolve in a fresh runtime", () => {
   const queue = all
     .filter((d) => !d.reason)
     .map((d) => ({ name: d.name, selected: d.points.length ? { 0: 1 } : {} }));
-  const groups = prepare(c, { queue });
+  // Expand all public definitions across legal four-entry dungeon plans.
+  const regular = queue.filter((t) => !all.find((d) => d.name === t.name && d.group === "副本"));
+  const dungeons = queue.filter((t) => !regular.includes(t));
+  const groups = prepare(c, { queue: regular });
+  for (let i = 0; i < dungeons.length; i += 4)
+    groups.push(...prepare(c, { queue: dungeons.slice(i, i + 4) }));
   assert.equal(groups.length, 83);
   assert.equal(groups.find((g) => g.task.name === "采集").actions.length, 1);
   assert.equal(groups.find((g) => g.task.name === "购物").actions.length, 1);

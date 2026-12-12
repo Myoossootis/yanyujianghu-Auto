@@ -1,5 +1,8 @@
 const { load } = require("./shute.cjs");
+const { trainingOptions, configureTraining } = require("./training.cjs");
+const { fieldsFor, taskOverrides, travelFields, configureExtras } = require("./task-options.cjs");
 const { gamePackage } = require("./adb.cjs");
+const Dungeons = require("./ui/dungeons.js");
 const special = ["定位检查", "世界地图巡检"];
 // Only fold the display. Keep the original task names and point IDs on disk,
 // so an existing checkpoint and its cooldowns still refer to the same place.
@@ -14,7 +17,17 @@ const familyOf = new Map(
   Object.entries(families).flatMap(([family, names]) => names.map((name) => [name, family])),
 );
 const descriptions = {
+  打野: "选择地图和体力预算，每组按 6 点计算。默认 40 组，共 240 点体力。",
+  乙型傀儡: "选择训练角色和修炼类型，设置每轮数量与训练后自动修复。",
   运镖: "洛阳扬威镖局押镖。可亲自运镖，或派空闲的 90 级伙伴运镖并等待领银。",
+  刘氏别院: "需要能移动 5 格的轻功。钥匙开关与首页基础设置同步。",
+  南阳药铺: "银两不足 20 两时打工。默认寻找十全大补丸，也可指定丹方位置。",
+  聚贤庄: "设置战前准备，成功后结束本次挑战。",
+  天刀偷矿: "仅限非天刀门弟子。选择战前准备和最多尝试次数。",
+  观浪试炼: "在归云岛挑战黎山老母，成功后结束本次试炼。",
+  血池: "需晋升冥使。默认浸泡血池，不投入血丹。",
+  喝茶: "按角色姓名或列表位置选择喝茶对象，使用列表中的第一份茶叶。",
+  复位阵法: "将阵法还原为指定阵法。可在基础设置中为不同任务配置战前阵法。",
   采集: "按所选顺序步行到各资源点，逐点采集药材、纤维、矿石和木材。",
   收取资源: "使用已放置的傀儡收取资源，默认关闭。领取前后需手动确认。",
   购物: "在任务设置中选择商店、商品和数量，每笔购买前手动确认。",
@@ -81,6 +94,7 @@ function setup(host, profile = {}, log) {
     isLiuShiBieYuanUseKey: !!profile.key,
     isChangyuSave: false,
   });
+  configureExtras(c, profile);
   v.data.runtime.initRole(v.role);
   applyRole(c, host, profile);
   v.data.actionExecuteTime = new v.data.ActionExecuteTime(v.role.id);
@@ -140,7 +154,10 @@ function catalog(c) {
           : "";
     const entry = {
       name,
-      family: familyOf.get(name),
+      ...trainingOptions(c, name),
+      fields: fieldsFor(v, name),
+      fight: !!j.isNeedFight,
+      family: Dungeons.names.includes(name) ? "副本" : familyOf.get(name),
       repeatable: !!(!reason && j.stages.circle && j.cd),
       group: groupOf(j),
       desc: descriptions[name] ?? j.desc,
@@ -156,31 +173,58 @@ function catalog(c) {
     };
     if (!reason && !points.length && !j.map) {
       // Give point indices the same meaning for every guild. Only the matching guild can execute them.
-      const guild = v.role.guild;
-      v.role.guild = "无";
-      const expanded = expand(v, entry, { name, value: options[0] ?? true });
-      if (name === "木人") {
-        for (const g of Object.keys(v.const.guildMap)) {
-          v.role.guild = g;
-          for (const a of expand(v, entry, { name, value: true }))
-            if (!expanded.some((b) => b.id === a.id)) expanded.push(a);
-        }
-      }
-      v.role.guild = guild;
-      entry.points = expanded.map((a) => ({
-        map: a.map,
-        site: a.x + "_" + a.y,
-        item: a.objectName || name,
-        actionId: a.id,
-      }));
+      entry.points = actionPoints(v, entry);
     }
     tasks.push(entry);
   }
   return {
     tasks,
+    travelFields,
     guilds: Object.keys(v.const.guildMap),
     jumps: Object.keys(v.jump.jumpInfoDic).filter((x) => x !== "无法识别"),
   };
+}
+// Keep every point from earlier versions at its numeric index, even if
+// the source inserts an optional map in the middle of its own map list.
+function actionPoints(v, entry) {
+  const name = entry.name,
+    guild = v.role.guild,
+    ext = v.role.ext;
+  const gate = { 木人: "isHitWuShanWoodenPole", 贝壳: "isSupportMingShaDao", 鱼群: "isSupportDongHai2" }[
+    name
+  ];
+  const original = gate && ext[gate],
+    points = new Map();
+  function append(g, requires) {
+    v.role.guild = g;
+    for (const a of expand(v, entry, { name, value: entry.options[0] ?? true })) {
+      if (points.has(a.id)) continue;
+      points.set(a.id, {
+        map: a.map,
+        site: a.x + "_" + a.y,
+        item: a.objectName || name,
+        actionId: a.id,
+        ...(g !== "无" ? { guild: g } : {}),
+        ...(requires ? { requires } : {}),
+      });
+    }
+  }
+  try {
+    if (gate) ext[gate] = false;
+    append("无");
+    if (name === "木人") {
+      for (const g of Object.keys(v.const.guildMap)) append(g);
+      ext[gate] = true;
+      append("剑王阁");
+    } else if (gate) {
+      ext[gate] = true;
+      append("无", gate);
+    }
+    return [...points.values()];
+  } finally {
+    v.role.guild = guild;
+    if (gate) ext[gate] = original;
+  }
 }
 function gatherRoute(actions, points, task) {
   // shute expands in map order. Identify each generated action by its actual
@@ -212,6 +256,8 @@ function expand(v, def, task) {
   if (task.escortMode !== undefined && (name !== "运镖" || !["partner", "self"].includes(task.escortMode)))
     throw Error("运镖方式无效");
   if (def.reason) throw Error(name + " · " + def.reason);
+  const overrides = taskOverrides(def, task);
+  configureTraining(v, def, task);
   if (task.loop != null && typeof task.loop !== "boolean") throw Error("任务执行方式无效");
   if (task.loop && !def.repeatable) throw Error(name + " · 只支持执行一次");
   const value = def.options.length ? (task.value ?? def.options[0]) : true;
@@ -231,10 +277,16 @@ function expand(v, def, task) {
         count > (p.max || 1)
       )
         throw Error("无效的点位或数量");
+      if (p.requires && !v.role.ext[p.requires]) throw Error(name + " · 请先在进阶寻路中启用" + p.map);
+      // Old versions saved every guild's pole on "select all". Keep the
+      // saved selection intact and use the guild of this particular run.
+      if (p.guild && p.guild !== v.role.guild) continue;
+      if (name === "木人" && p.map === "屋山") v.role.ext.isHitWuShanWoodenPole = true;
       if (area) v.role[area.slice(1)].setValue(p.map, p.site, p.item, count);
       else chosen.add(p.actionId);
     }
     if (Object.keys(task.selected || {}).length === 0) throw Error(name + " · 请在任务设置中勾选明细");
+    if (name === "木人" && !chosen.size) throw Error("所选木人仅限其他门派，请核对角色或改选通用点");
   }
   const stage = task.loop
     ? "circle"
@@ -250,6 +302,9 @@ function expand(v, def, task) {
   if (name === "宰杀" && actions.length !== Object.keys(task.selected).length)
     throw Error("请检查当前门派能否执行所选点位");
   for (const a of actions) {
+    if (def.family === "副本") a.dungeonCount = Dungeons.count(task);
+    if (name === "乙型傀儡" && task.puppet?.repair === false) a.skipPuppetRepair = true;
+    if (Object.keys(overrides).length) a.desktopOptions = overrides;
     a.stage = stage;
     if (name === "运镖") a.escortMode = task.escortMode ?? "self";
     if (task.loop && !(a.cd && v.time.formatTime(a.cd) > 0)) throw Error(name + " · 缺少有效冷却时间");
@@ -257,6 +312,7 @@ function expand(v, def, task) {
   return name === "采集" ? gatherRoute(actions, def.points, task) : actions;
 }
 function prepare(c, profile) {
+  Dungeons.validate(profile.queue);
   const all = catalog(c).tasks;
   const seen = new Set();
   return profile.queue

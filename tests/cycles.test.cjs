@@ -114,12 +114,13 @@ test("changing execution mode invalidates the previous checkpoint and schedule, 
 local(
   "all 38 available shute cycle definitions expand with actual cooldowns, any other loop is rejected",
   () => {
-    const c = setup(stub),
+    const c = setup(stub, { travel: { isSupportDongHai2: true, isSupportMingShaDao: true } }),
       all = catalog(c).tasks.filter((t) => !t.reason);
     const repeat = all.filter((t) => t.repeatable);
     assert.equal(repeat.length, 38);
-    assert.equal(all.filter((t) => t.family).length, 17);
-    assert.equal(new Set(all.map((t) => t.family || t.name)).size, 71);
+    assert.equal(all.filter((t) => t.family && t.family !== "副本").length, 17);
+    assert.equal(all.filter((t) => t.family === "副本").length, 12);
+    assert.equal(new Set(all.map((t) => t.family || t.name)).size, 60);
     assert.equal(new Set(all.find((t) => t.name === "采集").points.map((x) => x.item)).size, 31);
     const entry = (t) => ({
       name: t.name,
