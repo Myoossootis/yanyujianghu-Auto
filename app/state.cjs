@@ -1,12 +1,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { gamePackage } = require("./adb.cjs");
 function initial() {
   return {
-    port: 16384,
     active: 1,
     profiles: [
       {
         id: 1,
+        port: 16384,
+        channel: "TapTap",
         name: "日常方案",
         role: "默认角色",
         guild: "无",
@@ -37,6 +39,7 @@ function due(state, now) {
   return now.getHours() === hour && now.getMinutes() === min;
 }
 function signature(port, p) {
+  // Preserve the original channel's signature, including suspended runs.
   return JSON.stringify([
     port,
     p.role,
@@ -49,7 +52,72 @@ function signature(port, p) {
     p.carter,
     p.key,
     p.dpi,
+    ...(p.channel === "原脚本（yuedong）" ? [] : [p.channel]),
   ]);
+}
+function cooldownKey(p) {
+  const key = [p.port, p.role];
+  if (p.channel !== "原脚本（yuedong）") key.push(p.channel);
+  return JSON.stringify(key);
+}
+function migrate(state) {
+  // Older versions shared one global port. An inactive plan may have been
+  // approved on a different instance, so do not reuse its schedule blindly.
+  for (const p of state.profiles) {
+    p.channel ??= "原脚本（yuedong）";
+    gamePackage(p.channel);
+    if (p.port == null) {
+      p.port = state.port ?? 16384;
+      if (p.scheduled) {
+        p.scheduled = false;
+        state.history.unshift({
+          time: Date.now(),
+          level: "warn",
+          text: p.name + " · 已升级为独立端口，请核对 MuMu 实例后重新开启定时。",
+        });
+      }
+    }
+  }
+  delete state.port;
+  return state;
+}
+function nextSettings(state, arg) {
+  if (!Array.isArray(arg.profiles) || !arg.profiles.some((p) => p.id === arg.active))
+    throw Error("请选择有效的方案");
+  const ids = new Set();
+  for (const p of arg.profiles) {
+    if (ids.has(p.id) || !Number.isSafeInteger(p.id) || !Array.isArray(p.queue))
+      throw Error("方案编号或队列无效");
+    ids.add(p.id);
+    gamePackage(p.channel);
+    if (!Number.isInteger(p.port) || p.port < 1024 || p.port > 65535) throw Error("请输入有效的本地端口");
+    if (p.scheduled && !/^([01]\d|2[0-3]):[0-5]\d$/.test(p.at)) throw Error("定时时间无效");
+    const prev = state.profiles.find((x) => x.id === p.id);
+    if (p.scheduled && (!prev || signature(prev.port, prev) !== signature(p.port, p)))
+      throw Error("执行配置已更改，请核对设备并重新启用定时");
+  }
+  const next = { ...state, profiles: arg.profiles, active: arg.active, accepted: arg.accepted === true };
+  for (const field of ["checkpoints", "last"]) {
+    next[field] = Object.fromEntries(Object.entries(state[field]).filter(([id]) => ids.has(Number(id))));
+  }
+  return next;
+}
+function beginRun(state, mode, p, now = new Date()) {
+  if (mode === "inspect") return [];
+  const key = signature(p.port, p);
+  const pending = state.checkpoints[p.id];
+  if (mode === "resume" && pending?.key !== key) throw Error("配置已更改，请还原设置或放弃断点后重新开始");
+  if (mode !== "resume" && pending) throw Error("已有未完成的行程，请继续执行或先放弃断点");
+  if (due(state, now)) state.last[p.id] = dayKey(now);
+  if (pending) return pending.points;
+  state.checkpoints[p.id] = { key, points: [], id: p.id, plan: p.name };
+  return [];
+}
+function finishRun(state, mode, p, outcome, progressed) {
+  if (mode === "inspect") return;
+  // The worker announces progress before acting, but records the point only after it finishes.
+  const unused = mode !== "resume" && !progressed && state.checkpoints[p.id]?.points.length === 0;
+  if (outcome === "end" || unused) delete state.checkpoints[p.id];
 }
 function save(dir, state) {
   fs.mkdirSync(dir, { recursive: true });
@@ -64,6 +132,18 @@ function save(dir, state) {
 }
 function read(dir) {
   const file = path.join(dir, "plans.json");
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : initial();
+  return fs.existsSync(file) ? migrate(JSON.parse(fs.readFileSync(file, "utf8"))) : initial();
 }
-module.exports = { initial, dayKey, due, signature, save, read };
+module.exports = {
+  initial,
+  dayKey,
+  due,
+  signature,
+  cooldownKey,
+  save,
+  read,
+  migrate,
+  nextSettings,
+  beginRun,
+  finishRun,
+};

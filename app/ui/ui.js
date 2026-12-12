@@ -61,7 +61,7 @@ let state,
   toastTimer,
   ask = false,
   activeName,
-  started;
+  discovery = 0;
 const sections = { home: "今日行程", grid: "任务库", log: "运行记录", tune: "方案设置" };
 const p = () => state.profiles.find((x) => x.id === state.active);
 const def = (name) => tasks.find((d) => d.name === name);
@@ -107,12 +107,16 @@ function take(info) {
   render();
 }
 async function save() {
-  await request("save", {
-    profiles: state.profiles,
-    port: state.port,
-    active: state.active,
-    accepted: state.accepted,
-  });
+  try {
+    await request("save", {
+      profiles: state.profiles,
+      active: state.active,
+      accepted: state.accepted,
+    });
+  } catch (err) {
+    if (!run) take(await request("init"));
+    throw err;
+  }
 }
 function tile(d) {
   let key = "home",
@@ -161,7 +165,9 @@ function header() {
       )
       .join("") +
     "</select>" +
-    (run && view !== "home" ? btn("stop", "停止执行", "stop", "stop") : btn("new", "新方案", "plus", "", run ? "disabled" : ""));
+    (run && view !== "home"
+      ? btn("stop", "停止执行", "stop", "stop")
+      : btn("new", "新方案", "plus", "", run ? "disabled" : ""));
   $("#schedule").innerHTML = btn(
     "view:tune",
     p().scheduled ? "每天 " + p().at : "未启用定时",
@@ -279,23 +285,24 @@ function queue() {
     ? btn(paused ? "continue" : "pause", paused ? "继续执行" : "暂停", paused ? "play" : "pause", "primary") +
       btn("skip", "跳过当前", "", "", activeName ? "" : "disabled") +
       btn("stop", "停止", "stop", "stop")
-    : (state.checkpoints[p().id]
-        ? btn("retry", "断点继续", "refresh") + tool("discard", "close", "放弃断点")
-        : "") +
-      btn(
-        "start",
-        "开始执行" + (list.length ? "  ·  " + list.length + " 项" : ""),
-        "play",
-        "primary",
-        list.length ? "" : "disabled",
-      );
+    : state.checkpoints[p().id]
+      ? btn("discard", "放弃断点", "close") + btn("retry", "断点继续", "refresh", "primary")
+      : btn(
+          "start",
+          "开始执行" + (list.length ? "  ·  " + list.length + " 项" : ""),
+          "play",
+          "primary",
+          list.length ? "" : "disabled",
+        );
 }
 function device() {
   if (!$("#device")) return;
   const loc = locationInfo;
   $("#device").innerHTML =
     '<div class="bar"><div class="title"><h2>MuMu 12</h2><small>:' +
-    state.port +
+    p().port +
+    " · " +
+    esc(p().channel === "TapTap" ? "TapTap" : "yuedong") +
     "</small></div>" +
     tag(frame ? (run ? "接收画面" : "上次画面") : "未连接", frame ? "" : "idle") +
     "</div>" +
@@ -423,12 +430,13 @@ function settings() {
       "超时后停止，保留上一个已完成点位",
     ) +
     '</section><section class="panel"><h2>模拟器与游戏</h2>' +
+    select("channel", "游戏渠道", ["TapTap", "原脚本（yuedong）"]) +
     field(
       "MuMu 本地端口",
       '<div class="tools">' +
         btn("discover", "查找实例", "search") +
         '<input id="port" style="width:100px" type="number" min="1024" max="65535" value="' +
-        state.port +
+        a.port +
         '"></div>',
       "仅连接 127.0.0.1，不启动或切换游戏",
     ) +
@@ -457,6 +465,10 @@ function settings() {
 }
 let editing,
   pointQuery = "";
+const confirmationHints = {
+  购物: "购物需在场逐笔确认商品、数量和金额。",
+  收取资源: "收取资源需在场确认按钮和领取结果。收取与返回家宅的按钮位置相同。",
+};
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
@@ -484,9 +496,7 @@ function edit(d, i = -1) {
           btn("reset", "清空选择", "", "link") +
           "</div>"
         : "") +
-      (d.name === "收取资源"
-        ? '<div class="notice">原版按钮与返回家宅共用位置。执行时会请你确认按钮及领取结果。</div>'
-        : ""),
+      (confirmationHints[d.name] ? '<div class="notice">' + confirmationHints[d.name] + "</div>" : ""),
     (i >= 0 ? btn("remove:" + i, "移出队列", "", "plain") : "") +
       btn("dismiss", "取消") +
       btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
@@ -499,17 +509,19 @@ function edit(d, i = -1) {
     };
   }
 }
+function estimate(d, t) {
+  let total = 0;
+  for (const [idx, n] of Object.entries(t.selected || {})) {
+    const price = d.points[idx]?.price;
+    if (!Number.isFinite(price) || price <= 0 || !Number.isInteger(n) || n < 1) return "金额待核实";
+    total += Math.round(price * 1000) * n;
+  }
+  return "预计 " + total / 1000 + " 两";
+}
 function pointSummary() {
   const { d, t } = editing;
-  const price = Object.entries(t.selected).reduce(
-    (sum, [idx, n]) => sum + (d.points[idx]?.price || 0) * n,
-    0,
-  );
   $("#pointSummary").textContent =
-    "已选 " +
-    Object.keys(t.selected).length +
-    " 项" +
-    (price ? " · 预计 " + Number(price.toFixed(3)) + " 两" : "");
+    "已选 " + Object.keys(t.selected).length + " 项" + (d.name === "购物" ? " · " + estimate(d, t) : "");
 }
 function points() {
   const { d, t } = editing;
@@ -545,20 +557,31 @@ function points() {
       .join("") || "<p>没有匹配项</p>";
   pointSummary();
 }
+function taskPreview(t) {
+  const d = def(t.name);
+  const parts = [t.name];
+  if (d.options.length) parts.push(t.value ?? d.options[0]);
+  if (d.points.length) parts.push(Object.keys(t.selected || {}).length + " 项明细");
+  if (t.name === "购物") parts.push("全单" + estimate(d, t));
+  return esc(parts.join(" · "));
+}
 function confirmRun(mode) {
+  const list = enabled();
+  const reminders = list.map((t) => confirmationHints[t.name]).filter(Boolean);
+  if (mode === "resume") reminders.unshift("上次中断的点位会重新执行，请先核对已完成的操作。");
   show(
-    mode === "scheduled" ? "启用每日计划" : "确认本次行程",
+    mode === "scheduled" ? "启用每日计划" : mode === "resume" ? "确认从断点继续" : "确认本次行程",
     '<p>请确认 MuMu 内已登录正确角色。程序会在后台操作游戏，可能消耗游戏资源。使用自动化可能违反游戏规则，存在账号风险。</p><div class="notice">' +
       esc(p().role) +
       " · " +
-      state.port +
-      "<br>" +
-      esc(
-        enabled()
-          .map((t) => t.name)
-          .join(" → "),
-      ) +
-      "</div><p>程序不会输入账号密码。关闭窗口或点击停止即可中止后续输入。</p>",
+      esc(p().channel) +
+      " · " +
+      p().port +
+      '</div><div class="choices"><p>' +
+      list.map(taskPreview).join("<br>") +
+      "</p></div>" +
+      (reminders.length ? '<div class="notice">' + reminders.join("<br>") + "</div>" : "") +
+      "<p>程序不会输入账号密码。关闭窗口或点击停止即可中止后续输入。</p>",
     btn("dismiss", "取消") +
       btn("accept:" + mode, mode === "scheduled" ? "确认启用" : "确认运行", "play", "primary"),
   );
@@ -567,7 +590,9 @@ function picture(area) {
   if (!frame) return "";
   const a = area;
   return (
-    '<div class="photo"><img src="' +
+    '<div class="photo" style="max-width:' +
+    (58 * frame.width) / frame.height +
+    'vh;margin-inline:auto"><img src="' +
     frame.url +
     '">' +
     (a
@@ -609,10 +634,10 @@ async function change(e) {
     frame = locationInfo = null;
   } else if (el.id === "port") {
     if (!el.value || !el.checkValidity()) {
-      el.value = state.port;
+      el.value = p().port;
       return notify("请输入有效的端口");
     }
-    state.port = Number(el.value);
+    p().port = Number(el.value);
     frame = locationInfo = null;
   } else if (toggle != null) {
     const t = p().queue[toggle];
@@ -634,6 +659,7 @@ async function change(e) {
       if (!enabled().length) return notify("请先选好定时任务");
       return confirmRun("scheduled");
     }
+    if (prop === "channel") frame = locationInfo = null;
     p()[prop] =
       el.type === "checkbox"
         ? el.checked
@@ -712,7 +738,7 @@ async function action(cmd) {
     const mode = k === "retry" ? "resume" : "start";
     const bad = enabled().find((t) => def(t.name).points.length && !Object.keys(t.selected || {}).length);
     if (bad) return edit(def(bad.name), q.indexOf(bad));
-    if (enabled().some((t) => t.name !== "定位检查")) return confirmRun(mode);
+    if (mode === "resume" || enabled().some((t) => t.name !== "定位检查")) return confirmRun(mode);
     return request("run", mode);
   }
   if (k === "accept") {
@@ -743,7 +769,18 @@ async function action(cmd) {
     );
   if (k === "discover") {
     notify("正在读取 MuMu 实例…");
-    const list = await request("discover");
+    const id = state.active;
+    const ticket = ++discovery;
+    const expired = () =>
+      ticket !== discovery || id !== state.active || run || ask || modal.open || view !== "tune";
+    let list;
+    try {
+      list = await request("discover");
+    } catch (err) {
+      if (expired()) return;
+      throw err;
+    }
+    if (expired()) return;
     if (!list.length) return notify("未找到运行中的实例，可手动填写端口");
     return show(
       "选择正在运行的实例",
@@ -774,12 +811,13 @@ async function action(cmd) {
     else q[idx] = t;
     hide();
   } else if (k === "port") {
-    state.port = i;
+    p().port = i;
     frame = locationInfo = null;
     hide();
   } else if (k === "drop") {
     state.profiles = state.profiles.filter((x) => x.id !== state.active);
     state.active = state.profiles[0].id;
+    frame = locationInfo = null;
     hide();
   } else if (k === "create") {
     const name = $("#newName").value.trim();
@@ -788,6 +826,7 @@ async function action(cmd) {
     if (s !== "copy") a.queue = [{ name: "定位检查" }];
     state.profiles.push(a);
     state.active = a.id;
+    frame = locationInfo = null;
     hide();
   } else if (k === "remove") {
     q.splice(i, 1);
@@ -824,6 +863,7 @@ function event(e) {
     return;
   }
   if (e.type === "start") {
+    discovery++;
     hide();
     run = true;
     paused = false;
@@ -868,7 +908,7 @@ function event(e) {
     return;
   }
   queue();
-  if (e.type === "progress") $(".row.current")?.scrollIntoView({block:"nearest"});
+  if (e.type === "progress") $(".row.current")?.scrollIntoView({ block: "nearest" });
 }
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-do]");

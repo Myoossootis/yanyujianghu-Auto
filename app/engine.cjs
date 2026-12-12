@@ -27,20 +27,31 @@ function createHost(io) {
     stopError;
   const storage = new Map(),
     vars = new Map();
+  function stop(message) {
+    // Legacy actions sometimes catch exceptions and retry. A declined prompt
+    // must remain a hard stop even when the original caller swallows the error.
+    stopError ??= Error(message);
+    throw stopError;
+  }
   function rpc(...args) {
     if (stopError) throw stopError;
     try {
-      return io.call(...args);
+      const result = io.call(...args);
+      if (args[0] === "ask") stamp = 0;
+      return result;
     } catch (error) {
       stopError = error;
       throw error;
     }
   }
   function getFrame(force = false) {
+    if (stopError) throw stopError;
     if (!current || force || (!frozen && Date.now() - stamp > 65)) {
       current = rpc("frame");
-      if (screen && (screen.width !== current.width || screen.height !== current.height))
-        throw Error("模拟器分辨率发生变化，请重新定位");
+      if (screen && (screen.width !== current.width || screen.height !== current.height)) {
+        // Some original actions catch failed colour reads and try a tap anyway.
+        stop("模拟器分辨率发生变化，请重新定位");
+      }
       screen = current;
       stamp = Date.now();
     }
@@ -73,7 +84,10 @@ function createHost(io) {
     }),
     click: (x, y) => input(x, y),
     swipe: (a, b, x, y, t) => input(a, b, x, y, t || 300),
-    sleep: (ms) => io.sleep(Math.max(0, Number(ms) || 0)),
+    sleep: (ms) => {
+      if (stopError) throw stopError;
+      io.sleep(Math.max(0, Number(ms) || 0));
+    },
     runAction: (action) => {
       if (action.type === "系统提示") {
         io.log(
@@ -95,6 +109,7 @@ function createHost(io) {
       /* Never export internal screenshot/debug buffers. */
     },
     getFrame,
+    stop,
     freeze: (value) => {
       frozen = value;
     },
@@ -104,6 +119,75 @@ function createHost(io) {
     },
   };
   return host;
+}
+function changedPixels(before, after, fraction) {
+  if (before.length !== after.length) return true;
+  let changed = 0;
+  for (let i = 0; i < after.length; i++) {
+    for (let shift = 0; shift <= 16; shift += 8) {
+      if (Math.abs(((after[i] >> shift) & 255) - ((before[i] >> shift) & 255)) > 24) {
+        if (++changed > after.length * fraction) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+async function checkPurchase(c, host, exec, action, item, balance, unitPrice) {
+  const v = c.v6;
+  const { name, number, price } = item;
+  const listing = v.data.good.getPriceAndNumber(action.map, action.placeName, name);
+  if (
+    action.name !== "购物" ||
+    action.map !== v.map ||
+    !listing ||
+    !Number.isInteger(number) ||
+    number < 1 ||
+    number > listing.number ||
+    action.shopping[name] !== number ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    listing.price !== price ||
+    unitPrice !== price
+  )
+    host.stop("购物明细或单价未核实，已取消购买");
+  // shute reads the balance before opening the shop and deducts each
+  // preceding purchase. Compare in 文 to avoid decimal rounding errors.
+  const cost = Math.round(price * 1000) * number;
+  const reserve = Math.max(0.5, Number(v.data.setting.shopWhenMoney) || 0.5);
+  if (!Number.isFinite(balance) || Math.round(balance * 1000) < cost + Math.round(reserve * 1000))
+    host.stop("无法确认余额或购买后不足 " + reserve + " 两，已取消购买");
+
+  // Compare the selected item's detail pane, excluding the scrolling list,
+  // quantity controls and button animations. Price alone cannot identify it.
+  const { 主体, 购买, 添加 } = c.购物框;
+  const area = { x: 购买.x, y: 主体.y, width: 购买.width, height: 添加.y - 主体.y };
+  async function sample() {
+    host.freeze(true);
+    try {
+      const frame = host.getFrame(true);
+      if (!(await v.popup.isShopOpenedAsync(host))) host.stop("未识别到商店，已取消购买");
+      if ((await exec._isGoldAsync(host)) !== false) host.stop("无法确认使用银两，已取消购买");
+      const total = await v.api.getPriceAsync(host, 150);
+      if (!Number.isFinite(total) || Math.round(total * 1000) !== cost)
+        host.stop("商品总价与计划不符，已取消购买");
+      return crop(frame, area).data;
+    } finally {
+      host.freeze(false);
+    }
+  }
+  const before = await sample();
+  const accepted = host.rpc("ask", {
+    title: "确认购买 · " + action.map + " " + action.placeName,
+    text: `计划购买${name} × ${number}，共 ${cost / 1000} 两。请核对高亮处的商品及下方数量、总价，画面不符请取消。`,
+    area,
+    useLastFrame: true,
+  });
+  if (accepted !== true) host.stop("已取消购买");
+  if (changedPixels(before, await sample(), 0.003)) {
+    host.sleep(200);
+    if (changedPixels(before, await sample(), 0.003)) host.stop("确认期间商品发生变化，已取消购买");
+  }
 }
 function configure(c, host, profile, frame, io) {
   const { v6: v, phone } = c;
@@ -127,11 +211,15 @@ function configure(c, host, profile, frame, io) {
   const z = v.zdjl;
   z.setDangerousZone(c.保存区域.保存区域, phone.screen);
   z.dangerousZone.minY = z.dangerousZone.y;
-  z.stop = (_, msg) => {
-    throw Error(msg || "原脚本中止任务");
-  };
+  z.stop = (_, msg) => host.stop(msg || "原脚本中止任务");
   z.confirm = (_, text, title) => host.rpc("ask", { text, title });
-  z.alert = (_, text, title) => io.log([title, text].filter(Boolean).join(" · "));
+  z.alert = (_, text, title) => {
+    io.log([title, text].filter(Boolean).join(" · "));
+    if (host.rpc("ask", { title: title || "需要手动处理", text: text + "。处理完毕后确认继续。" }) !== true)
+      host.stop("已取消继续执行");
+  };
+  c.checkPurchase = (exec, _, action, item, balance, unitPrice) =>
+    checkPurchase(c, host, exec, action, item, balance, unitPrice);
   z.select = (_, title, items) => host.select({ title, items });
   z.getZdjlFoldFileNames = () => [];
   v.maps.supportJumpImprove(false);
@@ -166,28 +254,41 @@ async function stable(c, host, io) {
   if (a.map !== b.map || a.x !== b.x || a.y !== b.y) throw Error("角色仍在移动或画面不稳定，请停稳后重试");
   return b;
 }
+async function collectionSample(c, host, area) {
+  host.freeze(true);
+  try {
+    const frame = host.getFrame(true);
+    if (!(await c.v6.popup.isInWorldMapAsync(host))) return null;
+    return crop(frame, area).data;
+  } finally {
+    host.freeze(false);
+  }
+}
 async function world(c, host, collect) {
   const v = c.v6;
   await v.popup.openWorldMapAsync(host, false);
   if (!(await v.popup.isInWorldMapAsync(host))) throw Error("世界地图未出现");
   if (collect) {
     const area = c.世界地图.收取资源;
-    const sample = () => crop(host.getFrame(true), area).data;
-    const before = sample();
+    const before = await collectionSample(c, host, area);
+    if (!before) throw Error("确认前已离开世界地图");
     const yes = host.rpc("ask", {
       title: "确认收取资源",
       text: "请核对画面右下角高亮处。收取资源与返回家宅共用该位置，只有显示收取按钮时才继续。",
       area,
+      useLastFrame: true,
     });
+    const after = await collectionSample(c, host, area);
     if (!yes) {
-      await v.popup.closeWorldMapAsync(host);
-      throw new v.error.ActionDisabled("未确认领取按钮");
+      if (after) await v.popup.closeWorldMapAsync(host);
+      // No collection tap was sent. The user may inspect this button again
+      // when explicitly resuming, unlike a point already handled in game.
+      const error = new v.error.ActionDisabled("未确认领取按钮");
+      error.retryOnResume = true;
+      throw error;
     }
-    if (!(await v.popup.isInWorldMapAsync(host))) throw Error("确认期间已离开世界地图");
-    const after = sample();
-    let changed = 0;
-    for (let i = 0; i < after.length; i++) if (Math.abs((after[i] & 255) - (before[i] & 255)) > 24) changed++;
-    if (changed > after.length / 5) throw Error("确认期间按钮发生变化，已取消点击");
+    if (!after) throw Error("确认期间已离开世界地图");
+    if (changedPixels(before, after, 0.2)) throw Error("确认期间按钮发生变化，已取消点击");
     v.zdjl.click(host, area);
     host.sleep(1300);
     if (
@@ -221,14 +322,31 @@ async function perform(c, host, a, io) {
     else throw Error("无法识别时辰，请检查右侧时辰显示");
   }
   const exec = v.executor.get(a);
-  if ((await exec.beginAsync(host)) === false) throw Error("未满足执行条件");
-  let outcome;
-  const execute = exec.doExecuteAsync.bind(exec);
-  exec.doExecuteAsync = async (...args) => (outcome = await execute(...args));
-  if ((await exec.executeAsync(host)) === false || outcome === false) throw Error("动作未确认成功");
+  let alreadyDone;
+  try {
+    if ((await exec.beginAsync(host)) === false) throw Error("未满足执行条件");
+    host.assertHealthy();
+    let outcome;
+    const execute = exec.doExecuteAsync.bind(exec);
+    exec.doExecuteAsync = async (...args) => (outcome = await execute(...args));
+    if ((await exec.executeAsync(host)) === false || outcome === false) throw Error("动作未确认成功");
+  } catch (error) {
+    if (!(error instanceof v.error.ActionCompleted)) throw error;
+    alreadyDone = error;
+  }
   host.assertHealthy();
   if ((await exec.completeAsync(host, a)) === false) throw Error("未完成收尾");
-  await exec.endAsync(host, a);
+  host.assertHealthy();
+  // ActionCompleted also needs the usual jump and formation restoration.
+  // A previously completed action must not start a fresh cooldown.
+  const cd = a.cd;
+  try {
+    if (alreadyDone && cd) a.cd = "";
+    await exec.endAsync(host, a);
+  } finally {
+    if (alreadyDone && cd) a.cd = cd;
+  }
+  if (alreadyDone) throw alreadyDone;
   return "执行流程已结束";
 }
 async function run(io) {
@@ -244,10 +362,19 @@ async function run(io) {
     v.data.actionExecuteTime.setEndTime(host, id, time);
   for (const { task, actions } of groups) {
     const name = task.name;
+    if (io.resume?.includes("skip/" + name)) {
+      io.emit({ type: "result", name, status: "skip", complete: 0, skipped: actions.length });
+      continue;
+    }
     let skipped = 0,
       complete = 0;
     for (const [index, a] of actions.entries()) {
       const checkpoint = name + "/" + a.id;
+      const skippedPoint = "skip-point/" + checkpoint;
+      if (io.resume?.includes(skippedPoint)) {
+        skipped++;
+        continue;
+      }
       if (io.resume?.includes(checkpoint)) {
         complete++;
         continue;
@@ -273,6 +400,8 @@ async function run(io) {
           err instanceof v.error.ActionCompleted
         ) {
           skipped++;
+          if (!err.retryOnResume)
+            io.emit({ type: "checkpoint", name, checkpoint: skippedPoint, id: a.id, cd: 0 });
           io.log(name + " · " + (err.message || "已跳过"));
         } else throw err;
       }

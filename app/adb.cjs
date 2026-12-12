@@ -109,20 +109,26 @@ function decodeFrame(raw) {
   }
   return { width, height, data };
 }
-const pkg = "com.lanjing.yanyu.yuedong";
-const focus = "dumpsys window windows | grep -m 1 'mCurrentFocus='";
-function inGame(text) {
-  return text.includes(pkg + "/");
+function gamePackage(channel = "TapTap") {
+  if (channel === "TapTap") return "com.lanjing.yanyu.lanjing";
+  if (channel === "原脚本（yuedong）") return "com.lanjing.yanyu.yuedong";
+  throw Error("请选择支持的游戏渠道");
 }
+// Read the whole dump. Closing its pipe early can append a broken-pipe
+// diagnostic to an otherwise successful input acknowledgement on MuMu.
+const focus = "dumpsys window | grep 'mCurrentFocus=' | head -n 1";
 class Device {
-  constructor(port, signal, read = readStream) {
+  constructor(port, signal, read = readStream, channel) {
+    this.pkg = gamePackage(channel);
     this.exec = (cmd) => read(port, cmd, signal);
   }
   async check() {
-    let value = (await this.exec(focus)).toString();
-    if (!value.includes("mCurrentFocus="))
-      value = (await this.exec("dumpsys window | grep -m 1 'mCurrentFocus='")).toString();
-    if (!inGame(value)) throw Error("请在所选 MuMu 内打开烟雨江湖并进入角色主界面");
+    const value = (await this.exec(focus)).toString();
+    if (
+      !value.includes("mCurrentFocus=") ||
+      !value.split(/\s+/).some((token) => token.startsWith(this.pkg + "/"))
+    )
+      throw Error("请核对方案中的游戏渠道，在所选 MuMu 内打开烟雨江湖并进入角色主界面");
   }
   async frame() {
     const shot = decodeFrame(await this.exec("screencap"));
@@ -143,11 +149,11 @@ class Device {
     }
     if (values.length === 5 && (values[4] < 1 || values[4] > 10000)) throw Error("滑动时长无效");
     const input = "input " + (values.length === 2 ? "tap " : "swipe ") + values.join(" ");
-    const guard = "dumpsys window | grep -m 1 'mCurrentFocus=' | grep -Fq ' " + pkg + "/'";
+    const guard = focus + " | grep -Fq ' " + this.pkg + "/'";
     const result = await this.exec(
       "if " + guard + "; then " + input + " && echo YY_OK; else echo YY_FOCUS; fi",
     );
     if (result.toString().trim() !== "YY_OK") throw Error("输入已中止，请检查游戏窗口和 ADB 权限");
   }
 }
-module.exports = { discover, readStream, decodeFrame, Device, packet };
+module.exports = { discover, readStream, decodeFrame, Device, packet, gamePackage };

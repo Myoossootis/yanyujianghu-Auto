@@ -5,7 +5,17 @@ const { Session } = require("./session.cjs");
 const { discover } = require("./adb.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
 const { verify, sourcePath } = require("./shute.cjs");
-const { initial, read, save, signature, due, dayKey } = require("./state.cjs");
+const {
+  initial,
+  read,
+  save,
+  beginRun,
+  finishRun,
+  nextSettings,
+  due,
+  dayKey,
+  cooldownKey,
+} = require("./state.cjs");
 
 const offline = process.env.YANYU_OFFLINE === "1";
 const data = path.join(__dirname, "../data");
@@ -64,15 +74,11 @@ function start(mode) {
   if (!actions.length) throw Error("请先勾选任务");
   const writes = actions.some((x) => x.task.name !== "定位检查");
   if (writes && !state.accepted) throw Error("请先阅读并确认运行提示");
-  const key = signature(state.port, p);
-  if (mode === "resume" && state.checkpoints[p.id]?.key !== key)
-    throw Error("配置已更改，请放弃旧断点后重新开始");
-  if (mode !== "inspect" && mode !== "resume")
-    state.checkpoints[p.id] = { key, points: [], id: p.id, plan: p.name };
-  const role = JSON.stringify([state.port, p.role]);
+  const resume = beginRun(state, mode, p);
+  const role = cooldownKey(p);
   const cooldowns = (state.cooldowns[role] ||= {});
-  const resume = mode === "resume" ? state.checkpoints[p.id].points : [];
   const began = Date.now();
+  let progressed = false;
   function event(e) {
     switch (e.type) {
       case "log":
@@ -81,12 +87,17 @@ function start(mode) {
       case "checkpoint":
         if (mode !== "inspect") state.checkpoints[p.id].points.push(e.checkpoint);
         if (e.cd) cooldowns[e.id] = e.cd;
-        persist();
+        try {
+          persist();
+        } catch (err) {
+          session.finish("failure", "无法写入断点，已停止 · " + err.message);
+        }
         return;
       case "location":
         if (e.info.ok) log("定位成功 · " + e.info.map + "  (" + e.info.x + ", " + e.info.y + ")");
         break;
       case "progress":
+        progressed = true;
         log(e.name + " · " + e.point + " · " + (e.index + 1) + "/" + e.total);
         break;
       case "result":
@@ -101,7 +112,7 @@ function start(mode) {
       case "failure":
       case "stopped":
       case "end":
-        if (e.type === "end" && mode !== "inspect") delete state.checkpoints[p.id];
+        finishRun(state, mode, p, e.type, progressed);
         session = null;
         log(
           (e.type === "end"
@@ -114,13 +125,24 @@ function start(mode) {
             " 秒",
           e.type === "failure" ? "error" : "info",
         );
-        persist();
+        try {
+          persist();
+        } catch (err) {
+          e.type = "failure";
+          e.text = "进度未能保存，重启前请核对已执行的任务 · " + err.message;
+          log(e.text, "error");
+        }
         e.checkpoints = state.checkpoints;
         break;
     }
     emit(e);
   }
-  persist();
+  try {
+    persist();
+  } catch (err) {
+    finishRun(state, mode, p, "failure", progressed);
+    throw err;
+  }
   let device;
   if (offline) {
     const shot = require("../tests/fixture.cjs").synthetic(1600, 900);
@@ -134,14 +156,16 @@ function start(mode) {
       },
     };
   }
-  session = new Session({ profile: p, resume, cooldowns, port: state.port, emit: event, preview, device });
+  session = new Session({ profile: p, resume, cooldowns, port: p.port, emit: event, preview, device });
   emit({ type: "start", mode });
   log(
     (mode === "inspect" ? "只读定位" : mode === "scheduled" ? "定时运行" : "开始运行") +
       " · " +
       p.name +
+      " · " +
+      p.channel +
       " · 端口 " +
-      state.port,
+      p.port,
   );
   session.start();
 }
@@ -157,23 +181,7 @@ async function handle(method, arg) {
   if (method === "answer") return session?.answer(arg);
   if (session) throw Error("请先停止当前任务");
   if (method === "save") {
-    if (
-      !Array.isArray(arg.profiles) ||
-      !arg.profiles.some((p) => p.id === arg.active) ||
-      !Number.isInteger(arg.port) ||
-      arg.port < 1024 ||
-      arg.port > 65535
-    )
-      throw Error("配置无效，请检查端口与方案");
-    const next = {
-      ...state,
-      port: arg.port,
-      active: arg.active,
-      profiles: arg.profiles,
-      accepted: arg.accepted === true,
-    };
-    for (const id of Object.keys(next.checkpoints))
-      if (!next.profiles.some((p) => String(p.id) === id)) delete next.checkpoints[id];
+    const next = nextSettings(state, arg);
     if (!offline) save(data, next);
     state = next;
     return;
@@ -187,8 +195,10 @@ async function handle(method, arg) {
     return;
   }
   if (method === "discard") {
-    delete state.checkpoints[state.active];
-    persist();
+    const next = { ...state, checkpoints: { ...state.checkpoints } };
+    delete next.checkpoints[state.active];
+    if (!offline) save(data, next);
+    state = next;
     return;
   }
   if (method === "import" && !offline) {
@@ -268,15 +278,20 @@ app.whenReady().then(() => {
       });
   if (!offline)
     clock = setInterval(() => {
-      if (!due(state, new Date())) return;
-      state.last[state.active] = dayKey(new Date());
+      const now = new Date();
+      if (!due(state, now)) return;
+      state.last[state.active] = dayKey(now);
       try {
-        persist();
         if (session || state.checkpoints[state.active])
           log("定时运行已跳过，存在运行中或待恢复的任务", "warn");
         else start("scheduled");
       } catch (e) {
         log(e.message, "error");
+      }
+      try {
+        persist();
+      } catch (err) {
+        log("定时记录未能保存 · " + err.message, "error");
       }
     }, 5000);
 });

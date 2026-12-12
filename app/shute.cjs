@@ -9,6 +9,14 @@ function verify(bytes) {
   if (createHash("sha256").update(bytes).digest("hex") !== checksum)
     throw Error("脚本版本未匹配，请使用已解析的 shute 明文第六版。");
 }
+function guardShop(code) {
+  // This exact edition has one synchronous purchase call inside an async loop.
+  // Wait for the desktop's independent checks before allowing that single tap.
+  const tap = "v6.zdjl.click(n,购物框.购买);";
+  const parts = code.split(tap);
+  if (parts.length !== 2) throw Error("无法定位购物确认步骤，已停止加载");
+  return parts.join("await window.checkPurchase(this,n,t,i,k,r);" + tap);
+}
 function load(host = {}, log = () => {}) {
   if (!fs.existsSync(sourcePath)) throw Error("请先导入本地 shute 第六版源码");
   const bytes = fs.readFileSync(sourcePath);
@@ -34,7 +42,8 @@ function load(host = {}, log = () => {}) {
   for (let i = 5; i <= 53; i++) {
     if ([10, 38, 39, 40, 41, 42].includes(i)) continue;
     const step = JSON.parse(rows[i]);
-    vm.runInContext(step.jsCode, context, { filename: "shute-" + i + ".js", timeout: 4000 });
+    const code = i === 32 ? guardShop(step.jsCode) : step.jsCode;
+    vm.runInContext(code, context, { filename: "shute-" + i + ".js", timeout: 4000 });
   }
   return context;
 }

@@ -9,7 +9,9 @@ class Session {
     this.resume = new Set(resume);
     this.cooldowns = { ...cooldowns };
     this.abort = new AbortController();
-    this.device = device || new Device(port, this.abort.signal);
+    this.device = device || new Device(port, this.abort.signal, undefined, profile.channel);
+    this.pauseEpoch = 0;
+    this.frameEpoch = -1;
     this.started = Date.now();
     this.working = 0;
     this.last = Date.now();
@@ -32,6 +34,7 @@ class Session {
   launch() {
     const shared = new SharedArrayBuffer(8);
     this.flags = new Int32Array(shared);
+    Atomics.store(this.flags, 0, this.paused ? 1 : 0);
     const worker = (this.worker = new Worker(path.join(__dirname, "worker.cjs"), {
       workerData: { profile: this.profile, resume: [...this.resume], cooldowns: this.cooldowns, shared },
     }));
@@ -39,7 +42,7 @@ class Session {
       if (this.worker !== worker || this.ended) return;
       switch (msg.type) {
         case "rpc":
-          this.rpc(msg, worker);
+          this.pending = this.rpc(msg, worker);
           return;
         case "progress":
           this.working = 0;
@@ -66,13 +69,23 @@ class Session {
       if (worker === this.worker && !this.ended) this.finish("failure", "执行线程提前退出");
     });
   }
+  async capture() {
+    const frame = await this.device.frame();
+    if (this.lastFrame && (frame.width !== this.lastFrame.width || frame.height !== this.lastFrame.height))
+      throw Error("模拟器分辨率发生变化，请重新定位");
+    return frame;
+  }
   async rpc({ method, params }, worker) {
+    if (this.ended || worker !== this.worker) return;
     try {
       let result;
       if (method === "frame") {
-        result = await this.device.frame();
+        // A capture started before or during a pause cannot authorize a later tap.
+        const epoch = this.paused ? -1 : this.pauseEpoch;
+        result = await this.capture();
         if (this.ended || worker !== this.worker) return;
         this.lastFrame = result;
+        this.frameEpoch = epoch;
         if (!this.lastPreview || Date.now() - this.lastPreview > 1200) {
           this.preview(result);
           this.lastPreview = Date.now();
@@ -80,17 +93,24 @@ class Session {
       } else if (method === "input") {
         if (this.paused) throw Error("暂停期间拦截输入，请重新检查画面");
         if (this.active === "定位检查") throw Error("定位模式禁止输入");
+        if (this.frameEpoch !== this.pauseEpoch)
+          throw Error("继续后尚未重新识别画面，已拦截输入。请回到主界面后从断点继续");
         await this.device.input(params);
       } else if (method === "ask") {
         this.question = true;
-        this.lastFrame = await this.device.frame();
+        // Confirm the actual frame that the worker will use for its before/after comparison.
+        const { useLastFrame, ...question } = params;
+        const frame = useLastFrame ? this.lastFrame : await this.capture();
         if (this.ended || worker !== this.worker) return;
-        this.preview(this.lastFrame, params.area);
-        this.emit({ type: "ask", ...params });
+        if (!frame) throw Error("缺少确认画面，请重新定位");
+        this.lastFrame = frame;
+        this.preview(frame, question.area);
+        this.emit({ type: "ask", ...question });
         return;
       } else throw Error("不支持的请求");
       this.reply(worker, { result });
     } catch (e) {
+      if (this.ended || worker !== this.worker) return;
       this.question = false;
       this.reply(worker, { error: e.message });
     }
@@ -102,16 +122,19 @@ class Session {
     Atomics.notify(this.flags, 1);
   }
   answer(result) {
-    if (this.question) {
+    if (!this.ended && this.question) {
       this.question = false;
       this.reply(this.worker, { result });
     }
   }
   pause(on) {
-    if (!this.worker || this.ended || this.question) return;
+    if (this.ended || this.question) return;
+    if (on && !this.paused) this.pauseEpoch++;
     this.paused = on;
-    Atomics.store(this.flags, 0, on ? 1 : 0);
-    Atomics.notify(this.flags, 0);
+    if (this.worker) {
+      Atomics.store(this.flags, 0, on ? 1 : 0);
+      Atomics.notify(this.flags, 0);
+    }
     this.emit({ type: "pause", on });
   }
   async skip() {
@@ -122,24 +145,28 @@ class Session {
     this.worker = null;
     // Discard the whole consumed prefix. A previously skipped task must not run again.
     this.profile.queue = this.profile.queue.slice(this.profile.queue.findIndex((t) => t.name === name) + 1);
+    const checkpoint = "skip/" + name;
+    this.resume.add(checkpoint);
+    this.emit({ type: "checkpoint", name, checkpoint, id: "", cd: 0 });
     this.emit({ type: "result", name, status: "skip", skipped: 1, complete: 0 });
     this.active = null;
-    this.paused = false;
-    await old.terminate();
+    // Terminating the worker alone does not finish the device request it already submitted.
+    await Promise.all([old.terminate(), this.pending]);
     if (this.ended) return;
     this.skipping = false;
     if (!this.profile.queue.some((t) => t.enabled !== false)) return this.finish("end");
-    this.emit({ type: "pause", on: false });
     this.launch();
   }
   finish(type, text) {
     if (this.ended) return;
     this.ended = true;
+    this.question = false;
     clearInterval(this.tick);
     this.abort.abort();
     if (this.worker) {
       Atomics.store(this.flags, 0, 2);
       Atomics.notify(this.flags, 0);
+      Atomics.notify(this.flags, 1);
       this.worker.terminate();
     }
     this.emit({ type, text, name: this.active });

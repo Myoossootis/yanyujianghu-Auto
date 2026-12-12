@@ -1,4 +1,5 @@
 const { load } = require("./shute.cjs");
+const { gamePackage } = require("./adb.cjs");
 const special = ["定位检查", "世界地图巡检"];
 function setup(host, profile = {}, log) {
   const c = load(host, log),
@@ -21,7 +22,7 @@ function setup(host, profile = {}, log) {
     isUseReturnCharm: false,
     isAutoRelogin: false,
     isAutoRestart: false,
-    appPackage: "com.lanjing.yanyu.yuedong",
+    appPackage: gamePackage(profile.channel),
     isLiuShiBieYuanUseKey: !!profile.key,
     isChangyuSave: false,
   });
