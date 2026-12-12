@@ -595,6 +595,174 @@ header {
 .card .link:hover {
   background: #d6e9df;
 }
+.basicsBar {
+  flex: none;
+  gap: clamp(11px, 1.35vw, 24px);
+  padding: 13px 17px;
+  color: var(--ink);
+  border-radius: 13px;
+}
+.basicsBar:disabled {
+  opacity: 0.78;
+}
+.basicsBar strong,
+.travelItem,
+.basicPlan,
+.basicsGroups h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.basicsBar strong {
+  margin-right: auto;
+  color: var(--green);
+}
+.basicsBar > .icon {
+  color: var(--muted);
+  width: 15px;
+}
+.travelItem {
+  font-size: 13px;
+  color: #52675f;
+  gap: 6px;
+  min-width: 0;
+}
+.travelItem b {
+  padding: 3px 7px;
+  font-size: 12px;
+  line-height: 16px;
+  background: #f1f3f0;
+  color: #68776f;
+  font-weight: 400;
+  border-radius: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.travelItem.on b {
+  color: var(--green);
+  background: #deeee4;
+  font-weight: 600;
+}
+.travelItem:last-of-type {
+  flex-shrink: 1;
+}
+.travelItem:not(:last-of-type) {
+  flex-shrink: 0;
+}
+input.switch[type="checkbox"] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  border-radius: 20px;
+  border: 0;
+  background: #c3ccc6;
+  transition: background 0.15s;
+}
+input.switch::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #142c2536;
+  transition: transform 0.15s;
+}
+input.switch:checked {
+  background: var(--green);
+}
+input.switch:checked::before {
+  transform: translateX(15px);
+}
+dialog.basicsModal[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(750px, 92vw);
+}
+.basicsModal .bar {
+  margin-bottom: 17px;
+  padding: 0;
+}
+.basicsModal h2 {
+  font-size: 18px;
+}
+.basicsBody {
+  min-height: 0;
+  overflow-y: auto;
+}
+.basicsGroups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.basicsGroups section,
+.dailyOptions {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 0 16px;
+}
+.basicsGroups h3 {
+  color: var(--green);
+  padding: 15px 0;
+  font-size: 14px;
+}
+.basicsModal .field {
+  padding: 14px 0;
+  color: var(--ink);
+}
+.basicsModal .field select {
+  width: 155px;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+.basicsModal small {
+  margin-top: 4px;
+  color: #697971;
+}
+.dailyOptions {
+  background: #f6f9f6;
+  display: flex;
+  gap: 21px;
+  align-items: center;
+  margin-top: 14px;
+}
+.dailyOptions input[type="time"] {
+  width: 119px;
+  padding: 6px 10px;
+}
+.dailyOptions .field {
+  border: none;
+  flex: 1;
+}
+.basicPlan {
+  margin-right: auto;
+  color: #64756e;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.basicHint {
+  margin-top: 13px;
+  line-height: 1.6;
+  color: #8b5525;
+  font-size: 13px;
+}
+@media (max-width: 1140px) {
+  .basicsBar {
+    padding: 10px 13px;
+    gap: 12px;
+  }
+}
+@media (max-height: 740px) {
+  .basicsBar {
+    padding-block: 10px;
+  }
+  .basicsModal .field {
+    padding-block: 10px;
+  }
+}
 .settings {
   max-width: 1080px;
   display: flex;

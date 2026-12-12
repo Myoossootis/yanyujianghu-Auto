@@ -350,6 +350,59 @@ async function viewModel(tasks = [], queue) {
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };
 }
 
+test("home basics show the default travel policy and cannot be edited during a run", async () => {
+  const { ui, node } = await viewModel();
+  const home = node("#content");
+  assert.match(home.innerHTML, /data-do="basics"/);
+  assert.match(home.innerHTML, /不用马车票 · 不花银两乘车 · 不使用轻功/);
+  ui.event({ type: "start" });
+  assert.match(home.innerHTML, /data-do="basics"[^>]*disabled/);
+  await ui.action("basics");
+  assert(!node("#modal").open);
+});
+
+test("home settings only modify the selected plan and retain an existing checkpoint", async () => {
+  const { ui, node, saved } = await viewModel();
+  const [plan, other] = saved().profiles;
+  beginRun(saved(), "start", plan);
+  const pending = structuredClone(saved().checkpoints);
+  ui.event({ type: "stopped", checkpoints: pending });
+  const dialog = node("#modal");
+  const draft = {
+    ticket: true,
+    carter: false,
+    small: false,
+    key: false,
+    guild: "无",
+    jump: "不使用轻功",
+    scheduled: false,
+    at: "08:00",
+  };
+  dialog.querySelectorAll = () =>
+    Object.entries(draft).map(([basic, value]) => ({
+      dataset: { basic },
+      type: typeof value === "boolean" ? "checkbox" : "text",
+      value,
+      checked: value,
+    }));
+  dialog.querySelector = node;
+  Object.assign(node('[data-basic="at"]'), { validity: { valid: true }, reportValidity: () => true });
+  await ui.action("basics");
+  assert.match(node(".basicHint").textContent, /断点会保留/);
+  await ui.action("saveBasics");
+  const next = saved();
+  assert.equal(next.profiles[0].ticket, true);
+  assert.equal(next.profiles[0].carter, false);
+  assert.equal(next.profiles[0].scheduled, false);
+  assert.deepEqual(next.profiles[1], other);
+  assert.deepEqual(next.checkpoints, pending);
+  assert.throws(() => beginRun(next, "resume", next.profiles[0]), /配置已更改/);
+  draft.ticket = false;
+  await ui.action("basics");
+  await ui.action("saveBasics");
+  assert.deepEqual(beginRun(saved(), "resume", saved().profiles[0]), []);
+});
+
 test("restoring controls and saving an untouched task keeps the run resumable", async () => {
   const { ui, saved } = await viewModel(
     [{ name: "收取资源", options: [], points: [] }],

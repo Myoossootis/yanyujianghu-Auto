@@ -17,6 +17,83 @@ module.exports = async function testDesktop(win) {
     await wc.executeJavaScript("document.querySelector(" + JSON.stringify(s) + ").click()");
     await wait(55);
   };
+  async function checkBasics() {
+    await click("basics");
+    await ready('[data-basic="jump"]');
+    const clean = await run(() => {
+      const root = document.querySelector("#modal[open]");
+      return {
+        switches: [...root.querySelectorAll('[role="switch"]')].map((el) => [el.dataset.basic, el.checked]),
+        guild: root.querySelector('[data-basic="guild"]').value,
+        jump: root.querySelector('[data-basic="jump"]').value,
+        disabled: root.querySelector('[data-do="saveBasics"]').disabled,
+        clipped: root.scrollWidth > root.clientWidth || root.getBoundingClientRect().bottom > innerHeight,
+      };
+    });
+    assert.deepEqual(clean, {
+      switches: ["ticket", "carter", "small", "key", "scheduled"].map((k) => [k, false]),
+      guild: "无",
+      jump: "不使用轻功",
+      disabled: true,
+      clipped: false,
+    });
+    await run(() => document.querySelector('[data-basic="carter"]').click());
+    await click("dismiss");
+    const active = () =>
+      run(async () => {
+        const { state } = await window.desk.request("init");
+        return state.profiles.find((p) => p.id === state.active);
+      });
+    assert(!(await active()).carter);
+    await click("basics");
+    await run(() => {
+      for (const k of ["ticket", "key", "small"]) document.querySelector('[data-basic="' + k + '"]').click();
+      for (const [k, v] of Object.entries({ jump: "雁行功", guild: "极乐谷", at: "09:17" })) {
+        const control = document.querySelector('[data-basic="' + k + '"]');
+        control.value = v;
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    await click("saveBasics");
+    const saved = await active();
+    assert.deepEqual(
+      [saved.ticket, saved.carter, saved.small, saved.key, saved.jump, saved.guild, saved.at],
+      [true, false, true, true, "雁行功", "极乐谷", "09:17"],
+    );
+    assert.deepEqual(
+      await run(() => [...document.querySelectorAll(".basicsBar b")].map((el) => el.textContent)),
+      ["开", "关", "雁行功"],
+    );
+    await click("view:tune");
+    assert(
+      await run(
+        () =>
+          document.querySelector('[data-prop="jump"]').value === "雁行功" &&
+          document.querySelector('[data-prop="ticket"]').checked &&
+          !document.querySelector('[data-prop="carter"]').checked,
+      ),
+    );
+    await run(() => document.querySelector('[data-prop="carter"]').click());
+    await click("view:home");
+    await click("basics");
+    assert(await run(() => document.querySelector('[data-basic="carter"]').checked));
+    await run(() => document.querySelector('[data-basic="scheduled"]').click());
+    await click("saveBasics");
+    await ready('[data-do="accept:scheduled"]');
+    assert.match(await run(() => document.querySelector("#modal").innerText), /允许花银两乘车/);
+    assert.match(await run(() => document.querySelector("#modal").innerText), /09:17/);
+    assert(!(await active()).scheduled);
+    await click("accept:scheduled");
+    assert((await active()).scheduled);
+    await click("basics");
+    await run(() => document.querySelector('[data-basic="carter"]').click());
+    await click("saveBasics");
+    await ready('[data-do="accept:scheduled"]');
+    await click("dismiss");
+    assert(!(await active()).scheduled);
+    assert(!(await active()).carter);
+  }
   async function checkLibrary() {
     const failures = await run(async () => {
       await document.fonts.ready;
@@ -139,6 +216,11 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   if (scene === "home") return shot();
+  if (scene === "basics") {
+    await click("basics");
+    await ready('[data-basic="ticket"]');
+    return shot();
+  }
   if (["grid", "tune", "edit", "route", "new"].includes(scene)) {
     const [cmd, selector] = {
       grid: ["view:grid", "#items .card"],
@@ -257,6 +339,7 @@ module.exports = async function testDesktop(win) {
     ),
   );
   await shot();
+  await checkBasics();
   await click("edit:0");
   await checkRoute(["甘草", "粗麻"]);
   await click("dismiss");

@@ -4,6 +4,7 @@ const paths = {
   grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
   log: "M5 4h14v16H5zM9 8h6M9 12h6M9 16h4",
   tune: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
+  right: "m9 6 6 6-6 6",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
   device: "M3 4h18v13H3zM8 21h8m-4-4v4",
   play: "M7 4l12 8-12 8z",
@@ -211,6 +212,38 @@ function render() {
     logs();
   }
 }
+function travelSummary(a) {
+  return [
+    a.ticket ? "优先使用马车票" : "不用马车票",
+    a.carter ? "允许花银两乘车" : "不花银两乘车",
+    a.jump || "不使用轻功",
+  ].join(" · ");
+}
+function basicsBar() {
+  const a = p();
+  const item = (name, value) =>
+    '<span class="travelItem' +
+    (value ? " on" : "") +
+    '">' +
+    name +
+    "<b>" +
+    esc(value === true ? "开" : value || "关") +
+    "</b></span>";
+  return (
+    '<button type="button" class="panel basicsBar" data-do="basics" aria-haspopup="dialog" title="' +
+    esc(travelSummary(a)) +
+    '" ' +
+    (run ? "disabled" : "") +
+    "><strong>" +
+    icon("tune") +
+    "基础设置</strong>" +
+    item("马车票", !!a.ticket) +
+    item("银两乘车", !!a.carter) +
+    item("轻功", a.jump) +
+    icon("right") +
+    "</button>"
+  );
+}
 function home() {
   const date = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(
     new Date(),
@@ -223,6 +256,7 @@ function home() {
     "</div><h2>" +
     esc(p().name) +
     '</h2><div class="title" id="summary"></div></section>' +
+    basicsBar() +
     '<section class="panel fill"><div class="bar"><h2>执行队列</h2>' +
     btn("view:grid", "添加任务", "plus", "link", run ? "disabled" : "") +
     '</div><div class="queue scroll" id="queue"></div><div class="progress"><div id="meter"></div></div><div id="controls" class="footer"></div></section></div>' +
@@ -444,10 +478,133 @@ function field(title, content, hint = "") {
     "</label>"
   );
 }
+const basicSwitches = {
+  ticket: ["允许使用马车票", "跨图时检查包袱，优先使用有效车票"],
+  carter: ["允许乘坐马车", "可通过驿站乘车，会消耗银两"],
+  small: ["小视野模式", "与游戏内的视野设置保持一致"],
+  key: ["使用刘氏别院钥匙", "允许在刘氏别院消耗钥匙"],
+  scheduled: ["每日计划", "每天按本机时间启动。请保持程序打开、角色在线。"],
+};
+function settingSwitch(k, quick = false) {
+  const [title, hint] = basicSwitches[k];
+  return field(
+    title,
+    '<input type="checkbox" role="switch" aria-label="' +
+      title +
+      '" class="switch" data-' +
+      (quick ? "basic" : "prop") +
+      '="' +
+      k +
+      '" ' +
+      checked(p()[k]) +
+      ">",
+    hint,
+  );
+}
+function settingSelect(k, quick = false) {
+  const light = k === "jump";
+  const title = light ? "已激发轻功" : "所属门派";
+  const list = light ? ["不使用轻功", ...jumps] : guilds;
+  const value = p()[k] || (light ? "不使用轻功" : "无");
+  return field(
+    title,
+    '<select aria-label="' +
+      title +
+      '" data-' +
+      (quick ? "basic" : "prop") +
+      '="' +
+      k +
+      '">' +
+      options(list, value) +
+      "</select>",
+  );
+}
+function openBasics() {
+  show(
+    "基础设置",
+    '<div class="basicsBody"><div class="basicsGroups"><section><h3>' +
+      icon("map") +
+      "寻路与交通</h3>" +
+      settingSelect("jump", true) +
+      settingSwitch("ticket", true) +
+      settingSwitch("carter", true) +
+      "</section><section><h3>" +
+      icon("user") +
+      "角色与任务</h3>" +
+      settingSelect("guild", true) +
+      settingSwitch("small", true) +
+      settingSwitch("key", true) +
+      '</section></div><div class="dailyOptions">' +
+      settingSwitch("scheduled", true) +
+      '<input type="time" data-basic="at" aria-label="每日启动时间" required value="' +
+      esc(p().at || "08:00") +
+      '"></div><div class="basicHint" role="status"></div></div>',
+    '<span class="basicPlan">' +
+      icon("user") +
+      esc(p().name) +
+      "</span>" +
+      btn("dismiss", "取消") +
+      btn("saveBasics", "保存设置", "check", "primary"),
+  );
+  modal.className = "basicsModal";
+  updateBasics();
+}
+function readBasics() {
+  const draft = {};
+  for (const el of modal.querySelectorAll("[data-basic]")) {
+    draft[el.dataset.basic] = el.type === "checkbox" ? el.checked : el.value === "不使用轻功" ? "" : el.value;
+  }
+  return draft;
+}
+function basicsChanges(a, draft) {
+  const execution =
+    ["ticket", "carter", "key", "small"].some((k) => !!a[k] !== draft[k]) ||
+    (a.jump || "") !== draft.jump ||
+    (a.guild || "无") !== draft.guild;
+  const time = (a.at || "08:00") !== draft.at;
+  return {
+    execution,
+    changed: execution || time || !!a.scheduled !== draft.scheduled,
+    confirm: draft.scheduled && (!a.scheduled || execution || time),
+  };
+}
+function updateBasics() {
+  const draft = readBasics();
+  const { execution, changed, confirm } = basicsChanges(p(), draft);
+  const warnings = [];
+  if (state.checkpoints[p().id] && execution)
+    warnings.push("断点会保留。只有设置与中断时一致，才能继续原行程。");
+  if (confirm) warnings.push("下一步请确认每日计划。取消确认会保留设置并关闭定时。");
+  const hint = modal.querySelector(".basicHint");
+  hint.textContent = warnings.join(" ");
+  hint.hidden = !warnings.length;
+  const commit = modal.querySelector('[data-do="saveBasics"]');
+  commit.disabled = !changed || !modal.querySelector('[data-basic="at"]').validity.valid;
+  commit.innerHTML = icon("check") + (confirm ? "保存并核对计划" : "保存设置");
+}
+async function saveBasics() {
+  const a = p(),
+    draft = readBasics();
+  const { execution, changed, confirm } = basicsChanges(a, draft);
+  if (!changed || !modal.querySelector('[data-basic="at"]').reportValidity()) return;
+  if (confirm && !enabled().length) return notify("请先在队列中勾选要定时运行的任务");
+  modal.querySelector('[data-do="saveBasics"]').disabled = true;
+  Object.assign(a, draft, { scheduled: draft.scheduled && !confirm });
+  try {
+    await save();
+  } catch (err) {
+    if (!run) hide();
+    throw err;
+  }
+  if (run) return;
+  hide();
+  if (execution) status = {};
+  render();
+  if (confirm) return confirmRun("scheduled");
+  notify("已保存「" + a.name + "」的基础设置");
+}
 function settings() {
   const a = p();
-  const toggle = (k, title, hint) =>
-    field(title, '<input type="checkbox" data-prop="' + k + '" ' + checked(a[k]) + ">", hint);
   const select = (k, title, arr) =>
     field(title, '<select data-prop="' + k + '">' + options(arr, a[k]) + "</select>");
   const text = (k, title) =>
@@ -459,7 +616,7 @@ function settings() {
     "</div></div>" +
     text("name", "方案名称") +
     text("role", "角色备注") +
-    select("guild", "所属门派", guilds) +
+    settingSelect("guild") +
     field(
       "单点超时（分钟）",
       '<input type="number" min="1" max="90" data-prop="timeout" value="' + a.timeout + '">',
@@ -483,17 +640,13 @@ function settings() {
         '">',
       "留空时自动读取 MuMu 的屏幕密度",
     ) +
-    toggle("small", "小视野模式", "按游戏内当前视野设置选择") +
-    select("jump", "已激发轻功", ["不使用轻功", ...jumps]) +
-    toggle("ticket", "允许使用马车票") +
-    toggle("carter", "允许乘坐马车") +
-    toggle("key", "刘氏别院允许使用钥匙") +
+    settingSwitch("small") +
+    settingSelect("jump") +
+    settingSwitch("ticket") +
+    settingSwitch("carter") +
+    settingSwitch("key") +
     '</section><section class="panel"><h2>每日计划</h2>' +
-    toggle(
-      "scheduled",
-      "每天定时启动",
-      "只运行当前方案。程序需保持打开，角色需已登录。存在未完成记录时跳过。",
-    ) +
+    settingSwitch("scheduled") +
     field("本机时间", '<input type="time" data-prop="at" value="' + esc(a.at) + '">') +
     '</section><div class="sub">设置更改后自动保存到本机。角色备注用于区分冷却记录，不会自动切换游戏账号。</div></div>';
   if (run)
@@ -738,6 +891,10 @@ function confirmRun(mode) {
       esc(p().channel) +
       " · " +
       p().port +
+      "<br>" +
+      esc(travelSummary(p())) +
+      (p().key ? "<br>允许在刘氏别院使用钥匙" : "") +
+      (mode === "scheduled" ? "<br>每日 " + esc(p().at) + " 启动，存在未完成记录时跳过" : "") +
       (pending?.startedAt
         ? "<br>开始于 " + esc(new Date(pending.startedAt).toLocaleString("zh-CN", { hour12: false }))
         : "") +
@@ -902,6 +1059,8 @@ async function action(cmd) {
     return;
   }
   if (k === "inspect") return request("run", "inspect");
+  if (k === "basics") return openBasics();
+  if (k === "saveBasics") return saveBasics();
   if (k === "start" || k === "retry") {
     const mode = k === "retry" ? "resume" : "start";
     const bad = enabled().find((t) => def(t.name).points.length && !Object.keys(t.selected || {}).length);
@@ -1100,6 +1259,9 @@ document.addEventListener("click", (e) => {
   if (el && !el.disabled) action(el.dataset.do).catch((err) => notify(err.message));
 });
 document.addEventListener("change", (e) => change(e).catch((err) => notify(err.message)));
+modal.addEventListener("input", (e) => {
+  if (e.target.dataset.basic) updateBasics();
+});
 window.desk.subscribe(event);
 request("init")
   .then(take)
