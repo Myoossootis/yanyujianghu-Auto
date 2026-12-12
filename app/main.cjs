@@ -158,6 +158,7 @@ function start(mode) {
   delete p.pendingEscort;
   delete p.pendingRound;
   p.pendingTrial = mode === "resume" && trip?.current?.name === "九幽";
+  p.pendingChamber = mode === "resume" && trip?.current?.name === "商会";
   const dungeonKey = Dungeons.key(p);
   p.dungeonToday = state.dungeonLedger?.[dungeonKey];
   if (mode === "resume" && trip?.round) p.pendingRound = trip.round;

@@ -1439,6 +1439,50 @@ dialog.pickModal[open] {
 .pickTop > small {
   text-align: right;
 }
+.chamberOption {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 13px;
+  padding: 12px 14px;
+  border: 1px solid #dfe7dc;
+  border-radius: 10px;
+  background: #f8faf6;
+}
+.chamberOption:hover,
+.chamberOption:has(:checked) {
+  border-color: #abc9b9;
+  background: var(--soft);
+}
+.chamberOption:has(:checked) strong {
+  color: var(--green);
+}
+.chamberOption span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 3px;
+  padding-left: 15px;
+  border-left: 1px solid #cddbd0;
+  font-size: 13px;
+  color: #436354;
+}
+.chamberOption .icon {
+  width: 14px;
+  height: 14px;
+  color: #88a495;
+}
+.chamberOption small {
+  margin-left: auto;
+  color: #60746a;
+}
+@media (max-height: 740px) {
+  .chamberOption {
+    padding-block: 9px;
+    margin-bottom: 10px;
+  }
+}
 .pickGrid {
   flex: 1;
   min-height: 0;

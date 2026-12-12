@@ -206,7 +206,7 @@ class Session {
       } else if (method === "protect") {
         const { point, checkpoint, label } = params;
         if (
-          !["购物", "收取资源"].includes(this.active) ||
+          !["购物", "收取资源", "商会"].includes(this.active) ||
           !point.startsWith(this.active + "/") ||
           !checkpoint.startsWith("attempt/" + point + "/") ||
           this.resume.has(checkpoint)

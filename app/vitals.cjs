@@ -1,6 +1,6 @@
 // Keep this OCR context separate from shute's purchase balance and its adaptive thresholds.
 const { setup } = require("./plans.cjs");
-const { crop } = require("./engine.cjs");
+const { crop } = require("./ink.cjs");
 function columns({ data, width, height }, cut) {
   const spans = [];
   for (let x = 0; x < width; x++) {
@@ -157,4 +157,4 @@ function createReader() {
     return readVitals(c, screen);
   };
 }
-module.exports = { readEnergy, readVitals, createReader };
+module.exports = { recognize, readEnergy, readVitals, createReader };

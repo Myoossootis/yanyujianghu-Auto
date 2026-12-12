@@ -120,7 +120,7 @@ local(
     assert.equal(repeat.length, 38);
     assert.equal(all.filter((t) => t.family && t.family !== "副本").length, 17);
     assert.equal(all.filter((t) => t.family === "副本").length, 12);
-    assert.equal(new Set(all.map((t) => t.family || t.name)).size, 61);
+    assert.equal(new Set(all.map((t) => t.family || t.name)).size, 62);
     assert.deepEqual(
       all.filter((t) => t.weekly).map((t) => t.name),
       ["九幽"],

@@ -637,6 +637,9 @@ module.exports = async function testDesktop(win) {
   }
   async function checkShop() {
     await click("view:grid");
+    const queue = () => run(() => p().queue);
+    const baseline = await queue();
+    const toggleChamber = () => run(() => document.querySelector("#chamber").click());
     await run(() =>
       [...document.querySelectorAll(".card")]
         .find((c) => c.querySelector("strong").textContent === "购物")
@@ -644,6 +647,8 @@ module.exports = async function testDesktop(win) {
         .click(),
     );
     await ready("#pickAll");
+    assert.equal(await run(() => document.querySelector("#chamber").checked), false);
+    assert.match(await run(() => document.querySelector(".chamberOption").innerText), /商会.*洛阳（31，12）/);
     assert.equal(await run(() => document.querySelectorAll("#points [data-point]").length), 313);
     await run(() =>
       [...document.querySelectorAll("#pickMaps button")]
@@ -654,13 +659,30 @@ module.exports = async function testDesktop(win) {
     assert(await run(() => document.querySelector("#pickAll").indeterminate));
     const n = await run(() => document.querySelectorAll(".picked").length);
     assert(n > 0);
+    const estimate = await run(() => document.querySelector("#pointSummary").textContent);
+    await toggleChamber();
+    assert.equal(
+      await run(() => document.querySelector("#pointSummary").textContent),
+      estimate + " · 商会货款另计",
+    );
     assert(
       await run(() =>
-        [".pickGrid", "#pickList", "#pickMaps", "#points"].every((s) => {
+        ["#modal", ".chamberOption", ".pickGrid", "#pickList", "#pickMaps", "#points"].every((s) => {
           const el = document.querySelector(s);
           return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1;
         }),
       ),
+    );
+    assert(
+      await run(() => {
+        const panel = document.querySelector("#modal");
+        return (
+          panel.scrollHeight <= panel.clientHeight + 1 &&
+          document.querySelector("#points").clientHeight >= 150 &&
+          document.querySelector("#pointSummary").getBoundingClientRect().right <
+            document.querySelector("#modal .buttons button").getBoundingClientRect().left
+        );
+      }),
     );
     if (scene === "shop") return shot();
     await run(() => {
@@ -704,8 +726,82 @@ module.exports = async function testDesktop(win) {
     assert(await run(() => document.querySelector("#pickAll").indeterminate));
     await click("reset");
     assert.equal(await run(() => document.querySelectorAll(".picked").length), 0);
+    assert(await run(() => document.querySelector("#chamber").checked));
+    assert.doesNotMatch(await run(() => document.querySelector("#pointSummary").innerText), /预计/);
     await click("dismiss");
+    assert.deepEqual(await queue(), baseline);
+
+    // A warehouse pickup needs no products. Its direct task card edits the same row.
+    await pickTask("购物");
+    assert(await run(() => document.querySelector('#modal [data-do="commit"]').disabled));
+    await toggleChamber();
+    await click("commit");
+    assert.deepEqual(await queue(), [...baseline, { name: "商会", enabled: true }]);
+    await pickTask("商会");
+    assert.match(
+      await run(() => document.querySelector("#modal").innerText),
+      /商会需在场确认.*货仓仓库.*整批货物.*支付货款/,
+    );
+    assert.equal(await run(() => document.querySelectorAll("#taskMode, #pickAll").length), 0);
+    await click("remove:" + baseline.length);
+    assert.deepEqual(await queue(), baseline);
+
+    // Both selections are independent tasks. Reopening must not duplicate either one.
+    await pickTask("购物");
+    await run(() => document.querySelector("#points [data-point]").click());
+    await toggleChamber();
+    await click("commit");
+    const combined = await queue();
+    assert.deepEqual(
+      combined.map((t) => t.name),
+      [...baseline.map((t) => t.name), "购物", "商会"],
+    );
+    const shopping = combined[baseline.length];
+    assert.equal(Object.keys(shopping.selected).length, 1);
+    assert(combined.slice(-2).every((t) => t.enabled && !t.loop));
+    await pickTask("购物");
+    assert(await run(() => document.querySelector("#chamber").checked));
+    await toggleChamber();
+    await click("reset");
+    await click("dismiss");
+    assert.deepEqual(await queue(), combined);
     await click("view:home");
+    await click("start");
+    const text = await run(() => document.querySelector("#modal").innerText);
+    assert.match(text, /购物 · 1 项明细 · 全单预计.*两/);
+    assert.match(text, /商会 · 洛阳（31，12） · 商会驻使 · 付款提货/);
+    assert.match(text, /商会需在场确认，货款另计/);
+    await click("dismiss");
+
+    // Restore the ordinary list after an empty edit, and preserve disabled state and order.
+    await run(() => document.querySelector('#queue [aria-label="购物"]').click());
+    await click("edit:" + baseline.length);
+    await click("reset");
+    await toggleChamber();
+    assert.match(await run(() => document.querySelector("#pointSummary").textContent), /保留原购物清单/);
+    await click("commit");
+    const disabled = [...baseline, { ...shopping, enabled: false }, { name: "商会", enabled: false }];
+    assert.deepEqual(await queue(), disabled);
+    await click("edit:" + baseline.length);
+    assert.equal(await run(() => document.querySelector("#chamber").checked), false);
+    await click("commit");
+    assert.deepEqual(await queue(), disabled);
+    await click("edit:" + baseline.length);
+    await toggleChamber();
+    await click("commit");
+    const persisted = await run(async () => {
+      const { state } = await window.desk.request("init");
+      return state.profiles.find((plan) => plan.id === state.active).queue;
+    });
+    assert.deepEqual(persisted, [
+      ...baseline,
+      { ...shopping, enabled: false },
+      { name: "商会", enabled: true },
+    ]);
+    await click("remove:" + baseline.length);
+    assert.deepEqual(await queue(), [...baseline, { name: "商会", enabled: true }]);
+    await click("remove:" + baseline.length);
+    assert.deepEqual(await queue(), baseline);
   }
   async function checkQueueScroll() {
     await run(async () => {
@@ -872,13 +968,13 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   await click("view:grid");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 61);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 62);
   await checkLibrary();
   await click("cadence:loop");
   assert.equal(await run(() => document.querySelectorAll(".card").length), 26);
   assert.equal(await run(() => document.querySelectorAll(".card .singleLabel").length), 0);
   await click("cadence:once");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 35);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 36);
   await click("cadence:all");
   await run(() => {
     const f = document.querySelector("#search");

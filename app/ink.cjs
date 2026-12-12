@@ -1,3 +1,36 @@
+function crop(frame, box) {
+  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
+  if (
+    ![x, y, width, height].every(Number.isFinite) ||
+    width < 1 ||
+    height < 1 ||
+    x < 0 ||
+    y < 0 ||
+    x + width > frame.width ||
+    y + height > frame.height
+  )
+    throw Error("识别区域超出画面：" + (box.name || [x, y, width, height].join(",")));
+  const src = new Uint32Array(frame.data.buffer, frame.data.byteOffset, frame.width * frame.height);
+  const data = new Array(width * height);
+  for (let row = 0; row < height; row++) {
+    const start = (row + y) * frame.width + x;
+    for (let col = 0; col < width; col++) data[row * width + col] = src[start + col] & 0xffffff;
+  }
+  return { x, y, width, height, data };
+}
+function changedPixels(before, after, fraction) {
+  if (before.length !== after.length) return true;
+  let changed = 0;
+  for (let i = 0; i < after.length; i++) {
+    for (let shift = 0; shift <= 16; shift += 8) {
+      if (Math.abs(((after[i] >> shift) & 255) - ((before[i] >> shift) & 255)) > 24) {
+        if (++changed > after.length * fraction) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
 // Normalized ink density in regions anchored to the shute layout.
 function lines(bits, width, height, n, m) {
   let x1 = width,
@@ -54,4 +87,4 @@ function offset(box, x, y, width, height) {
     height: Math.round(height * k),
   };
 }
-module.exports = { mask, shape, matches, offset };
+module.exports = { crop, changedPixels, mask, shape, matches, offset };

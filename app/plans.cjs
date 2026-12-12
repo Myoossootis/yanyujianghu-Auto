@@ -142,6 +142,17 @@ function catalog(c) {
     points: [],
   }));
   tasks.push({
+    name: "商会",
+    group: "日常",
+    map: "洛阳",
+    x: 31,
+    y: 12,
+    desc: "找商会驻使付款提货。单独核对货款，确认后支付。",
+    repeatable: false,
+    options: [],
+    points: [],
+  });
+  tasks.push({
     name: "九幽",
     group: "周常",
     map: "鬼市",
@@ -277,6 +288,7 @@ function expand(v, def, task) {
   const value = def.options.length ? (task.value ?? def.options[0]) : true;
   if (def.options.length && !def.options.includes(value)) throw Error("无效的任务参数");
   if (special.includes(name)) return [{ name, id: name, map: "原地" }];
+  if (name === "商会") return [{ name, id: "商会_洛阳_31_12", map: def.map, x: def.x, y: def.y }];
   if (name === "九幽") return [{ name, id: Schedule.trial, map: def.map, x: def.x, y: def.y, weekly: true }];
   const chosen = new Set();
   if (def.points.length) {
@@ -339,7 +351,7 @@ function prepare(c, profile) {
       seen.add(task.name);
       const actions = expand(c.v6, def, task);
       for (const a of actions)
-        if (a.name !== "九幽" && !special.includes(a.name) && !c.v6.executor.get(a))
+        if (!["九幽", "商会", ...special].includes(a.name) && !c.v6.executor.get(a))
           throw Error("未找到执行器 " + a.name);
       return { task, actions };
     });

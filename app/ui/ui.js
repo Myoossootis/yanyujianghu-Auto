@@ -183,7 +183,7 @@ function tile(d) {
     klass = "c";
   } else if (["采集资源", "航海"].includes(d.group)) {
     key = "leaf";
-  } else if (["购物", "收取资源"].includes(d.name)) {
+  } else if (["购物", "商会", "收取资源"].includes(d.name)) {
     key = "bag";
     klass = "b";
   } else if (["副本", "野外首领", "挑战", "势力"].includes(d.group)) {
@@ -221,6 +221,7 @@ function baseDetail(t, d) {
   }
   if (t.name === "定位检查") return "只读识别地图与坐标";
   if (t.name === "世界地图巡检") return "打开世界地图后返回";
+  if (t.name === "商会") return "洛阳（31，12） · 商会驻使 · 付款提货";
   if (t.name === "收取资源") return "傀儡收取 · 需手动确认";
   const text = d.points.length ? pointCountText(t, d) : d.map;
   return [text, t.value ?? d.options[0], d.cd ? "冷却 " + d.cd : d.time].filter(Boolean).join("  ·  ");
@@ -1063,6 +1064,7 @@ let editing,
 const confirmationHints = {
   九幽: "九幽将用当前队伍消耗本周挑战机会，快捷战斗后直接退出结算。休息可能产生客栈费用。",
   购物: "购物需在场逐笔确认商品、数量和金额。",
+  商会: "商会需在场确认，货款另计。请在「货仓仓库」核对整批货物、花费和持有银两，再确认支付货款。",
   收取资源: "收取资源需在场确认。这会收取已放置傀儡的产出。想让角色亲自采集，请选「采集」。",
 };
 function routeOrder(t) {
@@ -1734,6 +1736,7 @@ function edit(d, i = -1) {
   pointQuery = "";
   if (d.family === "副本") return dungeonEditor(d, i);
   if (d.family) return familyEditor(d, i);
+  if (i < 0 && ["购物", "商会"].includes(d.name)) i = p().queue.findIndex((x) => x.name === d.name);
   const t = i < 0 ? { name: d.name, enabled: true, selected: {} } : structuredClone(p().queue[i]);
   t.selected ??= {};
   editing = { d, t, i };
@@ -1813,7 +1816,7 @@ function edit(d, i = -1) {
       (!multi && confirmationHints[d.name]
         ? '<div class="notice">' + confirmationHints[d.name] + "</div>"
         : ""),
-    (i >= 0 ? btn("remove:" + i, "移出队列", "", "plain") : "") +
+    (i >= 0 ? btn("remove:" + i, d.name === "购物" ? "移出购物" : "移出队列", "", "plain") : "") +
       btn("dismiss", "取消") +
       btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
   );
@@ -1850,6 +1853,44 @@ function pointAvailable(d, x) {
   if (x.requires && !plan.travel?.[x.requires]) return false;
   return !(d.name === "宰杀" && guild === "太乙教" && x.item === "猪");
 }
+function chamberOption() {
+  const task = def("商会");
+  if (!task || task.reason) return "";
+  const previous = p().queue.find((t) => t.name === task.name);
+  const active = !!previous && previous.enabled !== false;
+  editing.chamber = { active, initial: active, exists: !!previous };
+  return (
+    '<label class="chamberOption"><input id="chamber" type="checkbox" ' +
+    checked(active) +
+    "><strong>商会 · 洛阳（31，12）</strong><span>商会驻使" +
+    icon("right") +
+    "付款提货" +
+    icon("right") +
+    "支付货款</span>" +
+    "<small>独立任务 · 整批提货，需在场核对实际货物和费用</small></label>"
+  );
+}
+function shopSummary() {
+  const { t, d, i, chamber } = editing;
+  const count = Object.keys(t.selected).length;
+  const changed = chamber.active !== chamber.initial;
+  const commit = modal.querySelector('[data-do="commit"]');
+  commit.disabled = !count && !changed;
+  let summary;
+  let label = i < 0 ? "加入队列" : "保存设置";
+  if (count) {
+    summary = "已选 " + count + " 项 · " + estimate(d, t);
+    if (chamber.active) summary += " · 商会货款另计";
+    else if (changed) summary += " · 停用商会";
+  } else {
+    if (changed) label = !chamber.active ? "停用商会" : chamber.exists ? "启用商会" : "加入商会";
+    if (i >= 0) summary = "保留原购物清单，移除请点「移出购物」";
+    else if (changed) summary = chamber.active ? "仅加入商会 · 整批货款以游戏画面为准" : "商会将保留在队列中";
+    else summary = chamber.active ? "商会已启用，可继续选择商品" : "可单选商会，也可勾选普通商品";
+  }
+  $("#pointSummary").textContent = summary;
+  commit.innerHTML = icon("check") + label;
+}
 function pickEditor(d) {
   let excluded = 0;
   if (d.name === "木人") {
@@ -1869,6 +1910,7 @@ function pickEditor(d) {
     鱼群: "在基础设置的进阶寻路中开启西霞岛以东可增加 2 处点位。",
   };
   return (
+    (shopping ? chamberOption() : "") +
     '<div class="pickTop"><input id="pointSearch" type="search" placeholder="' +
     (shopping ? "搜索商品、商店或地图" : "搜索地图、资源或坐标") +
     '"><small>' +
@@ -1883,7 +1925,7 @@ function pickEditor(d) {
     (shopping ? '<small class="priceHeading">单价</small><small class="qtyHeading">数量</small>' : "") +
     '</div><div class="scroll" id="points"></div></section>' +
     '<section><div class="pickHead"><b>已选清单</b>' +
-    btn("reset", "全部清空", "", "link") +
+    btn("reset", shopping ? "清空商品" : "全部清空", "", "link") +
     '</div><div class="scroll" id="pickList"></div></section></div>' +
     '<div id="pointSummary"></div>'
   );
@@ -1969,8 +2011,10 @@ function pointSummary() {
   const { d, t, maps, place, matches, counts, sections } = editing;
   const mapsTop = $("#pickMaps").scrollTop,
     listTop = $("#pickList").scrollTop;
-  $("#pointSummary").textContent =
-    "已选 " + Object.keys(t.selected).length + " 项" + (d.name === "购物" ? " · " + estimate(d, t) : "");
+  if (editing.chamber) shopSummary();
+  else
+    $("#pointSummary").textContent =
+      "已选 " + Object.keys(t.selected).length + " 项" + (d.name === "购物" ? " · " + estimate(d, t) : "");
   const chosen = Object.keys(t.selected),
     totals = new Map();
   const selectedCount = (ids) => ids.filter((i) => t.selected[i]).length;
@@ -2091,6 +2135,7 @@ function taskPreview(t) {
     );
   if (d.training || d.hunt) return esc(t.name + " · " + detail(t, d));
   if (t.name === "运镖") return esc(detail(t, d));
+  if (t.name === "商会") return esc("商会 · " + baseDetail(t, d));
   if (t.name === "采集")
     return (
       esc("逐点采集 · " + routeOrder(t).length + " 个点") +
@@ -2257,6 +2302,11 @@ function picture(area) {
 async function change(e) {
   const el = e.target,
     { toggle, prop, point, qty, bulk } = el.dataset;
+  if (el.id === "chamber") {
+    editing.chamber.active = el.checked;
+    shopSummary();
+    return;
+  }
   if (el.dataset.dungeon != null || el.id === "dungeonActive") {
     stashDungeonFields();
     const list = editing.dungeons;
@@ -2632,12 +2682,15 @@ async function action(cmd) {
     return;
   }
   if (k === "commit") {
-    const { d, t, i: idx } = editing;
+    const { d, t, i: idx, chamber } = editing;
     if (editing.dungeons) {
       if (!saveDungeons(q)) return notify("请安排 1 至 4 次副本");
     } else if (editing.members) {
       if (!editing.members.some((m) => m.chosen)) return notify("请先选择地点");
       saveMembers(q, editing.members);
+    } else if (chamber && !Object.keys(t.selected).length) {
+      // A chamber-only edit must not create or replace an ordinary shopping list.
+      if (chamber.active === chamber.initial) return;
     } else {
       if (d.points.length && !Object.keys(t.selected).length) return notify("请先勾选明细");
       if (
@@ -2663,6 +2716,11 @@ async function action(cmd) {
       if (d.options.length) t.value = d.options[$("#option").selectedIndex];
       if (idx < 0) q.push(t);
       else q[idx] = t;
+    }
+    if (chamber && chamber.active !== chamber.initial) {
+      const current = q.find((x) => x.name === "商会");
+      if (current) current.enabled = chamber.active;
+      else if (chamber.active) q.push({ name: "商会", enabled: true });
     }
     hide();
   } else if (k === "port") {

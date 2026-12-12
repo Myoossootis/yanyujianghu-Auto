@@ -7,27 +7,9 @@ const { roundTotal } = require("./training.cjs");
 const { withTaskOptions } = require("./task-options.cjs");
 const Dungeons = require("./ui/dungeons.js");
 const { weekly, scene } = require("./jiuyou-flow.cjs");
+const { chamber, chamberScreen } = require("./chamber.cjs");
 const Schedule = require("./ui/schedule.js");
-function crop(frame, box) {
-  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
-  if (
-    ![x, y, width, height].every(Number.isFinite) ||
-    width < 1 ||
-    height < 1 ||
-    x < 0 ||
-    y < 0 ||
-    x + width > frame.width ||
-    y + height > frame.height
-  )
-    throw Error("识别区域超出画面：" + (box.name || [x, y, width, height].join(",")));
-  const src = new Uint32Array(frame.data.buffer, frame.data.byteOffset, frame.width * frame.height);
-  const data = new Array(width * height);
-  for (let row = 0; row < height; row++) {
-    const start = (row + y) * frame.width + x;
-    for (let col = 0; col < width; col++) data[row * width + col] = src[start + col] & 0xffffff;
-  }
-  return { x, y, width, height, data };
-}
+const { crop, changedPixels } = require("./ink.cjs");
 function createHost(io) {
   let current,
     stamp = 0,
@@ -129,19 +111,6 @@ function createHost(io) {
   };
   return host;
 }
-function changedPixels(before, after, fraction) {
-  if (before.length !== after.length) return true;
-  let changed = 0;
-  for (let i = 0; i < after.length; i++) {
-    for (let shift = 0; shift <= 16; shift += 8) {
-      if (Math.abs(((after[i] >> shift) & 255) - ((before[i] >> shift) & 255)) > 24) {
-        if (++changed > after.length * fraction) return true;
-        break;
-      }
-    }
-  }
-  return false;
-}
 // ADB can lose its reply after the device has acted. Record intent before
 // dispatch and never infer a successful purchase from this record alone.
 function protect(host, action, item, label) {
@@ -149,9 +118,14 @@ function protect(host, action, item, label) {
   const checkpoint = "attempt/" + point + "/" + item;
   if (host.rpc("protect", { point, checkpoint, label }) !== true)
     host.stop("未能保存本次操作记录，已取消点击");
+  return true;
 }
 function excludeAttempts(action, resume, log) {
   const prefix = "attempt/" + action.name + "/" + action.id + "/";
+  if (action.name === "商会" && resume.has(prefix + "付款")) {
+    log("商会 · 上次已确认付款，请核对银两及货物，本次不再支付");
+    return true;
+  }
   if (action.name === "收取资源" && resume.has(prefix + "领取")) {
     log("收取资源 · 上次已确认操作，请核对奖励，本次不重复领取");
     return true;
@@ -483,9 +457,17 @@ async function dungeonStep(c, a, profile, execute) {
 }
 async function perform(c, host, a, io) {
   const v = c.v6;
-  if (a.name === "九幽") {
+  if (a.name === "九幽" || a.name === "商会") {
     if (v.role.jump.type === v.const.speed.escort) v.role.jump.type = v.const.speed.walk;
     syncJumpRouting(v);
+    if (a.name === "商会")
+      return chamber(
+        c,
+        host,
+        io,
+        () => stable(c, host, io),
+        (label) => protect(host, a, "付款", label),
+      );
     return weekly(c, host, io, () => stable(c, host, io));
   }
   const pos = await stable(c, host, io);
@@ -582,13 +564,16 @@ async function run(io) {
   const c = setup(host, io.scan ? { ...p, roleInfo: null } : p),
     v = c.v6;
   if (io.scan) configure(c, host, p, host.getFrame(), io);
-  // Never open the role panel over a ferry, elder or active trial screen.
+  // Never open the role panel over a recognized interaction or a pending payment.
   const enabled = p.queue.filter((t) => t.enabled !== false);
   const onlyWeekly = enabled.length === 1 && enabled[0].name === "九幽";
   const skipScan =
     io.scan === "before" &&
     (((onlyWeekly || p.pendingTrial) && Schedule.attempted(io.cooldowns)) ||
-      ((p.pendingTrial || enabled[0]?.name === "九幽") && (await scene(c, host))));
+      ((p.pendingTrial || enabled[0]?.name === "九幽") && (await scene(c, host))) ||
+      ((p.pendingChamber || enabled[0]?.name === "商会") &&
+        (io.resume?.some((id) => id.startsWith("attempt/商会/")) ||
+          ["menu", "empty", "bill"].includes(await chamberScreen(c, host)))));
   if (skipScan && !onlyWeekly) applyRole(c, host, p);
   if (io.scan && !skipScan) {
     const result = await recognizeRole(c, host, (text) => io.emit({ type: "scanning", text }));

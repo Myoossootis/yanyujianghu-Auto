@@ -89,7 +89,7 @@ test("out of bounds, invalid duration and wrong app block input", async () => {
 local("all public actions expand and resolve in a fresh runtime", () => {
   const c = setup(fakeHost),
     all = catalog(c).tasks;
-  assert.equal(all.length, 96);
+  assert.equal(all.length, 97);
   assert.equal(all.filter((d) => d.reason).length, 12);
   const queue = all
     .filter((d) => !d.reason)
@@ -100,7 +100,7 @@ local("all public actions expand and resolve in a fresh runtime", () => {
   const groups = prepare(c, { queue: regular });
   for (let i = 0; i < dungeons.length; i += 4)
     groups.push(...prepare(c, { queue: dungeons.slice(i, i + 4) }));
-  assert.equal(groups.length, 84);
+  assert.equal(groups.length, 85);
   assert.equal(groups.find((g) => g.task.name === "采集").actions.length, 1);
   assert.equal(groups.find((g) => g.task.name === "购物").actions.length, 1);
   for (const d of all.filter((d) => d.reason)) assert.throws(() => expand(c.v6, d, {}));
