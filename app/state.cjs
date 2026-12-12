@@ -38,22 +38,70 @@ function due(state, now) {
   const [hour, min] = p.at.split(":").map(Number);
   return now.getHours() === hour && now.getMinutes() === min;
 }
+// The editor writes the first option on save, even when the user did not
+// change it. Only the pinned catalog can establish which value is equivalent.
+let firstOptions;
+function taskParameter(name, value) {
+  if (value == null) return null;
+  if (!firstOptions) {
+    const { sourcePath } = require("./shute.cjs");
+    if (!fs.existsSync(sourcePath)) return value;
+    const { setup, catalog } = require("./plans.cjs");
+    const { tasks } = catalog(setup({ getStorage() {}, setStorage() {} }));
+    firstOptions = new Map(tasks.map((t) => [t.name, t.options[0] ?? true]));
+  }
+  return value === firstOptions.get(name) ? null : value;
+}
 function signature(port, p) {
-  // Preserve the original channel's signature, including suspended runs.
+  // Match the defaults in plans.setup, plans.expand and engine.configure.
+  const queue = p.queue.map(({ name, enabled, selected, value, ...other }) => ({
+    name,
+    enabled: enabled !== false,
+    selected: selected ?? {},
+    value: taskParameter(name, value),
+    ...other,
+  }));
   return JSON.stringify([
     port,
     p.role,
     p.id,
-    p.queue,
-    p.guild,
-    p.small,
-    p.jump,
-    p.ticket,
-    p.carter,
-    p.key,
-    p.dpi,
+    queue,
+    p.guild || "无",
+    !!p.small,
+    p.jump || "",
+    !!p.ticket,
+    !!p.carter,
+    !!p.key,
+    p.dpi || 240,
     ...(p.channel === "原脚本（yuedong）" ? [] : [p.channel]),
   ]);
+}
+function matchesCheckpoint(saved, current) {
+  if (saved === current) return true;
+  // Older checkpoints kept raw control values. Rebuild the old key from
+  // its own settings, never from the currently selected profile.
+  try {
+    const row = JSON.parse(saved);
+    if (!Array.isArray(row) || (row.length !== 11 && row.length !== 12)) return false;
+    const [
+      port,
+      role,
+      id,
+      queue,
+      guild,
+      small,
+      jump,
+      ticket,
+      carter,
+      key,
+      dpi,
+      channel = "原脚本（yuedong）",
+    ] = row;
+    const previous = { role, id, queue, guild, small, jump, ticket, carter, key, dpi, channel };
+    return signature(port, previous) === current;
+  } catch {
+    return false;
+  }
 }
 function cooldownKey(p) {
   const key = [p.port, p.role];
@@ -106,7 +154,8 @@ function beginRun(state, mode, p, now = new Date()) {
   if (mode === "inspect") return [];
   const key = signature(p.port, p);
   const pending = state.checkpoints[p.id];
-  if (mode === "resume" && pending?.key !== key) throw Error("配置已更改，请还原设置或放弃断点后重新开始");
+  if (mode === "resume" && !matchesCheckpoint(pending?.key, key))
+    throw Error("配置已更改，请还原设置或放弃断点后重新开始");
   if (mode !== "resume" && pending) throw Error("已有未完成的行程，请继续执行或先放弃断点");
   if (due(state, now)) state.last[p.id] = dayKey(now);
   if (pending) return pending.points;

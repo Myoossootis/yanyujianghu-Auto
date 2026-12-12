@@ -4,6 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const { initial, migrate, beginRun, nextSettings, due, cooldownKey } = require("../app/state.cjs");
 const { Device } = require("../app/adb.cjs");
+const local = fs.existsSync(require("../app/shute.cjs").sourcePath) ? test : test.skip;
 const morning = new Date(2026, 11, 12, 8, 0, 10);
 
 test("TapTap defaults and the old game channel never share checkpoints or cooldowns", () => {
@@ -92,6 +93,103 @@ test("manual starts cannot erase checkpoints or duplicate a scheduled start", ()
   assert.deepEqual(beginRun(state, "resume", p), original[1].points);
 });
 
+test("legacy checkpoints accept restored defaults but preserve the task order, points and device", () => {
+  const state = initial();
+  const p = state.profiles[0];
+  const queue = [{ name: "定位检查" }, { name: "购物", selected: { 12: 2, 35: 1 } }];
+  const key = JSON.stringify([
+    p.port,
+    p.role,
+    p.id,
+    queue,
+    p.guild,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    p.channel,
+  ]);
+  state.checkpoints[p.id] = { key, points: ["定位检查/定位检查"] };
+  Object.assign(p, {
+    small: false,
+    jump: "",
+    ticket: false,
+    carter: false,
+    key: false,
+    dpi: 240,
+    queue: [
+      { selected: {}, enabled: true, name: "定位检查" },
+      { selected: { 35: 1, 12: 2 }, name: "购物", enabled: true },
+    ],
+  });
+  const original = structuredClone(state.checkpoints);
+  assert.deepEqual(beginRun(state, "resume", p), original[p.id].points);
+  for (const change of [
+    { small: true },
+    { jump: "雁行功" },
+    { ticket: true },
+    { carter: true },
+    { key: true },
+    { dpi: 320 },
+    { port: 16416 },
+    { channel: "原脚本（yuedong）" },
+    { role: "其他角色" },
+    { guild: "少林寺" },
+    { queue: [...queue].reverse() },
+    { queue: [queue[0], { ...queue[1], enabled: false }] },
+    { queue: [queue[0], { ...queue[1], selected: { 12: 3, 35: 1 } }] },
+    { queue: [queue[0], { ...queue[1], selected: { 12: 2, 37: 1 } }] },
+  ]) {
+    const changed = { ...p, ...change, scheduled: true };
+    assert.throws(() => beginRun(state, "resume", changed), /配置已更改/);
+    assert.throws(() => nextSettings(state, { active: p.id, profiles: [changed] }), /定时/);
+  }
+  assert.deepEqual(state.checkpoints, original);
+  state.checkpoints[p.id].key = "not JSON";
+  assert.throws(() => beginRun(state, "resume", p), /配置已更改/);
+});
+
+local("only the exact typed default from shute can replace an implicit task option", () => {
+  const state = initial();
+  const p = state.profiles[0];
+  p.queue = [{ name: "厂狱" }, { name: "养鸡" }];
+  beginRun(state, "start", p);
+  const queue = [
+    { name: "厂狱", value: 1 },
+    { name: "养鸡", value: "鱼饵5份" },
+  ];
+  const edited = { ...p, queue, scheduled: true };
+  assert.deepEqual(beginRun(state, "resume", edited), []);
+  assert.doesNotThrow(() => nextSettings(state, { active: p.id, profiles: [edited] }));
+  for (const [index, value] of [
+    [0, 2],
+    [0, "1"],
+    [1, "米1份"],
+  ]) {
+    const changed = structuredClone(edited);
+    changed.queue[index].value = value;
+    assert.throws(() => beginRun(state, "resume", changed), /配置已更改/);
+    assert.throws(() => nextSettings(state, { active: p.id, profiles: [changed] }), /定时/);
+  }
+  state.checkpoints[p.id].key = JSON.stringify([
+    p.port,
+    p.role,
+    p.id,
+    queue,
+    p.guild,
+    false,
+    "",
+    false,
+    false,
+    false,
+    240,
+    p.channel,
+  ]);
+  assert.deepEqual(beginRun(state, "resume", p), []);
+});
+
 test("a scheduled profile cannot silently change devices through a save", () => {
   const state = initial();
   state.profiles[0].scheduled = true;
@@ -152,6 +250,31 @@ async function viewModel(tasks = [], queue) {
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };
 }
 
+test("restoring controls and saving an untouched task keeps the run resumable", async () => {
+  const { ui, saved } = await viewModel(
+    [{ name: "收取资源", options: [], points: [] }],
+    [{ name: "收取资源" }],
+  );
+  beginRun(saved(), "start", saved().profiles[0]);
+  const resume = () => beginRun(saved(), "resume", saved().profiles[0]);
+  const change = (prop, type, value, checked) =>
+    ui.change({ target: { dataset: { prop }, type, value, checked, checkValidity: () => true } });
+  for (const prop of ["small", "ticket", "carter", "key"]) {
+    await change(prop, "checkbox", "on", true);
+    assert.throws(resume, /配置已更改/);
+    await change(prop, "checkbox", "on", false);
+    assert.deepEqual(resume(), []);
+  }
+  await change("dpi", "number", "320");
+  await change("dpi", "number", "240");
+  await change("jump", "select-one", "雁行功");
+  await change("jump", "select-one", "不使用轻功");
+  await ui.action("edit:0");
+  await ui.action("commit");
+  assert.deepEqual(saved().profiles[0].queue[0].selected, {});
+  assert.deepEqual(resume(), []);
+});
+
 const previewTasks = [
   {
     name: "购物",
@@ -191,6 +314,28 @@ test("editing and starting show the same purchase estimate and attended steps", 
   assert.match(dialog.innerHTML, /上次中断的点位会重新执行，请先核对/);
   assert.match(dialog.innerHTML, /全单预计 0\.425 两/);
   assert.match(dialog.innerHTML, /data-do="accept:resume"/);
+});
+
+test("resume and discard explain the difference for unverified payments", async () => {
+  const { ui, node } = await viewModel(previewTasks, [{ name: "购物", selected: { 0: 3, 1: 5 } }]);
+  const review = { "购物/成都": ["成都药铺 · 甲 × 3 · 0.3 两", "成都药铺 · 乙 <待核对>"] };
+  const current = { name: "购物", point: "成都 16 14", index: 0, total: 1 };
+  ui.event({
+    type: "stopped",
+    checkpoints: { 1: { id: 1, points: [], review, current, startedAt: morning.getTime() } },
+  });
+  assert.match(node("#summary").innerHTML, /待核对 2 笔/);
+  await ui.action("retry");
+  const dialog = node("#modal");
+  assert.match(dialog.innerHTML, /中断于 购物 · 成都 16 14 · 1\/1/);
+  assert.match(dialog.innerHTML, /继续时会跳过/);
+  assert.match(dialog.innerHTML, /甲 × 3 · 0\.3 两/);
+  assert.match(dialog.innerHTML, /乙 &lt;待核对&gt;/);
+  assert.doesNotMatch(dialog.innerHTML, /中断的点位会重新执行/);
+  await ui.action("dismiss");
+  await ui.action("discard");
+  assert.match(dialog.innerHTML, /可能重复扣款/);
+  assert.match(dialog.innerHTML, /甲 × 3 · 0\.3 两/);
 });
 
 test("schedule confirmation includes only enabled tasks and their prompts", async () => {

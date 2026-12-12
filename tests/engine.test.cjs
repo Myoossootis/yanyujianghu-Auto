@@ -187,6 +187,11 @@ local("world map state transitions, collect confirmation and checkpoint resume",
   io.call = (k, d) => {
     if (k === "frame") return onMap ? map : shot;
     if (k === "ask") return accept;
+    if (k === "protect") {
+      assert.equal(d.label, "世界地图 · 收取资源");
+      assert.equal(inputs.at(-1), "open");
+      return true;
+    }
     const [button] =
       Object.entries(shot.areas).find(
         ([, b]) => Math.trunc(b.centerX) === d[0] && Math.trunc(b.centerY) === d[1],

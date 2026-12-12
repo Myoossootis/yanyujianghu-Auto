@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { existsSync } = require("node:fs");
 const { sourcePath } = require("../app/shute.cjs");
 const { setup, prepare } = require("../app/plans.cjs");
-const { createHost, configure, perform, run } = require("../app/engine.cjs");
+const { createHost, configure, perform, run, excludeAttempts } = require("../app/engine.cjs");
 const { synthetic } = require("./fixture.cjs");
 
 const local = existsSync(sourcePath) ? test : test.skip;
@@ -19,19 +19,26 @@ function shop({
   open = true,
   replace = false,
   twoItems = false,
+  store = () => true,
+  resume = [],
+  lostReply = false,
 } = {}) {
   const frame = synthetic(1600, 900);
   const events = [];
   const selected = twoItems ? { 0: 1, 1: 2 } : { 1: 2 };
   const profile = { queue: [{ name: "购物", selected }] };
   const charge = () => {
-    if (twoItems && !events.includes("pay")) return 0.2;
+    if (twoItems && action.shopping.解毒丹 && !events.includes("pay")) return 0.2;
     return events.includes("ask") ? after : total;
   };
   const io = {
     profile,
     call(method, data) {
       if (method === "frame") return frame;
+      if (method === "protect") {
+        events.push("save");
+        return store(data);
+      }
       if (method === "ask") {
         events.push("ask");
         if (replace) {
@@ -49,6 +56,7 @@ function shop({
         if (data[0] === button.centerX && data[1] === button.centerY) {
           balance -= charge();
           events.push("pay");
+          if (lostReply) throw Error("设备断开");
         }
         return;
       }
@@ -63,6 +71,7 @@ function shop({
   const v = c.v6;
   const [action] = prepare(c, profile)[0].actions;
   assert.equal(action.shopping.止血散, 2);
+  const skip = excludeAttempts(action, new Set(resume), io.log);
   configure(c, host, profile, host.getFrame(), io);
   v.cursor = { map: action.map, x: action.x, y: action.y };
   const exec = v.executor.get(action);
@@ -74,25 +83,77 @@ function shop({
   // The original item search already tests the currency once before adding units.
   let checks = 0;
   exec._isGoldAsync = async () => ++checks > 1 && gold;
-  return { events, buy: () => exec.doExecuteAsync(host, action) };
+  return { events, action, skip, buy: () => exec.doExecuteAsync(host, action) };
 }
 
 local("shop pays once after confirming two units at the expected total", async () => {
   const { events, buy } = shop();
   assert.equal(await buy(), true);
-  assert.deepEqual(events, ["ask", "pay"]);
+  assert.deepEqual(events, ["ask", "save", "pay"]);
 });
 
 local("a single shop visit requires a new confirmation for every item", async () => {
   const { events, buy } = shop({ twoItems: true });
   assert.equal(await buy(), true);
-  assert.deepEqual(events, ["ask", "pay", "ask", "pay"]);
+  assert.deepEqual(events, ["ask", "save", "pay", "ask", "save", "pay"]);
 });
 
 local("the next item is blocked if earlier purchases have depleted the budget", async () => {
   const { events, buy } = shop({ twoItems: true, balance: 1 });
   await assert.rejects(buy());
-  assert.deepEqual(events, ["ask", "pay"]);
+  assert.deepEqual(events, ["ask", "save", "pay"]);
+});
+
+local("a failed checkpoint prevents a confirmed payment", async () => {
+  for (const store of [
+    () => false,
+    () => undefined,
+    () => {
+      throw Error("磁盘写入失败");
+    },
+  ]) {
+    const { events, buy } = shop({ store });
+    await assert.rejects(buy());
+    assert.deepEqual(events, ["ask", "save"]);
+  }
+});
+
+local("a lost payment reply excludes just that item when resuming the same shop", async () => {
+  const records = [];
+  const store = (attempt) => {
+    records.push(attempt);
+    return true;
+  };
+  const first = shop({ twoItems: true, lostReply: true, store });
+  await assert.rejects(first.buy(), /设备断开/);
+  assert.deepEqual(first.events, ["ask", "save", "pay"]);
+  assert.equal(records.length, 1);
+  assert.match(records[0].label, /成都药铺.*解毒丹 × 1.*0\.2 两/);
+  const resume = () => JSON.parse(JSON.stringify(records.map((x) => x.checkpoint)));
+  const second = shop({ twoItems: true, store, resume: resume() });
+  assert(!second.skip);
+  assert.deepEqual(second.action.shopping, { 止血散: 2 });
+  assert.equal(second.action.objectName, '{"止血散":2}');
+  assert.equal(await second.buy(), true);
+  assert.deepEqual(second.events, ["ask", "save", "pay"]);
+  assert.match(records[1].label, /止血散 × 2/);
+  const third = shop({ twoItems: true, resume: resume() });
+  assert(third.skip);
+  const events = [];
+  await run({
+    profile: { queue: [{ name: "购物", selected: { 0: 1, 1: 2 } }] },
+    resume: resume(),
+    call(kind) {
+      assert.equal(kind, "frame");
+      return { width: 1600, height: 900 };
+    },
+    emit(e) {
+      events.push(e);
+    },
+    log() {},
+    sleep() {},
+  });
+  assert.deepEqual(events, [{ type: "result", name: "购物", status: "skip", complete: 0, skipped: 1 }]);
 });
 
 for (const [reason, options] of [

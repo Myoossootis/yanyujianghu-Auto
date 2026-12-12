@@ -78,26 +78,41 @@ function start(mode) {
   const role = cooldownKey(p);
   const cooldowns = (state.cooldowns[role] ||= {});
   const began = Date.now();
+  const trip = mode !== "inspect" && state.checkpoints[p.id];
+  if (trip && mode !== "resume") trip.startedAt = began;
   let progressed = false;
   function event(e) {
     switch (e.type) {
       case "log":
         log(e.text);
         return;
-      case "checkpoint":
-        if (mode !== "inspect") state.checkpoints[p.id].points.push(e.checkpoint);
+      case "checkpoint": {
+        if (mode === "inspect") return;
+        const pending = state.checkpoints[p.id];
+        pending.points.push(e.checkpoint);
+        if (e.point) {
+          pending.review ??= {};
+          (pending.review[e.point] ??= []).push(e.label);
+          log("已确认操作 · " + e.label);
+        } else if (pending.review) {
+          delete pending.review[e.checkpoint];
+        }
+        if (!e.point) delete pending.current;
         if (e.cd) cooldowns[e.id] = e.cd;
         try {
           persist();
+          return true;
         } catch (err) {
           session.finish("failure", "无法写入断点，已停止 · " + err.message);
+          return false;
         }
-        return;
+      }
       case "location":
         if (e.info.ok) log("定位成功 · " + e.info.map + "  (" + e.info.x + ", " + e.info.y + ")");
         break;
       case "progress":
         progressed = true;
+        if (trip) trip.current = { name: e.name, point: e.point, index: e.index, total: e.total };
         log(e.name + " · " + e.point + " · " + (e.index + 1) + "/" + e.total);
         break;
       case "result":

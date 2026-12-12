@@ -223,10 +223,24 @@ function queue() {
   if (!$("#queue")) return;
   const list = enabled(),
     done = list.filter((x) => ["done", "skip"].includes(status[x.name]?.state)).length;
+  const pending = !run && state.checkpoints[p().id];
+  const checks = Object.values(pending?.review || {}).flat().length;
+  const current = pending?.current;
+  const pausedAt = current
+    ? current.name + " · " + (current.index + 1) + "/" + current.total
+    : "有未完成的行程";
   $("#summary").innerHTML =
-    tag(run ? (paused ? "已暂停" : "执行中") : "已选 " + list.length + " 项") +
+    (pending
+      ? tag("待继续", "warn")
+      : tag(run ? (paused ? "已暂停" : "执行中") : "已选 " + list.length + " 项")) +
     '<span class="sub">' +
-    (run ? done + " / " + list.length + " 项已处理" : p().scheduled ? "每日 " + esc(p().at) : "手动启动") +
+    (pending
+      ? esc(pausedAt) + (checks ? " · 待核对 " + checks + " 笔" : "")
+      : run
+        ? done + " / " + list.length + " 项已处理"
+        : p().scheduled
+          ? "每日 " + esc(p().at)
+          : "手动启动") +
     "</span>";
   $("#meter").style.width = (list.length ? (100 * done) / list.length : 0) + "%";
   const q = p().queue;
@@ -565,10 +579,29 @@ function taskPreview(t) {
   if (t.name === "购物") parts.push("全单" + estimate(d, t));
   return esc(parts.join(" · "));
 }
+function reviewNotice(discard = false) {
+  const records = Object.values(state.checkpoints[p().id]?.review || {}).flat();
+  if (!records.length) return "";
+  return (
+    '<div class="notice"><strong>请在游戏内核对以下操作</strong><br>' +
+    (discard
+      ? "放弃断点会清除这些记录，重新执行时可能重复扣款或领取。"
+      : "上次已确认，结果未知。继续时会跳过这些操作，漏掉的项目请手动补做。") +
+    '<div class="choices">' +
+    records.map(esc).join("<br>") +
+    "</div></div>"
+  );
+}
 function confirmRun(mode) {
   const list = enabled();
   const reminders = list.map((t) => confirmationHints[t.name]).filter(Boolean);
-  if (mode === "resume") reminders.unshift("上次中断的点位会重新执行，请先核对已完成的操作。");
+  const review = mode === "resume" ? reviewNotice() : "";
+  const pending = mode === "resume" && state.checkpoints[p().id];
+  const current = pending?.current;
+  if (mode === "resume" && !review) reminders.unshift("上次中断的点位会重新执行，请先核对已完成的操作。");
+  const last = current
+    ? [current.name, current.point, current.index + 1 + "/" + current.total].join(" · ")
+    : "";
   show(
     mode === "scheduled" ? "启用每日计划" : mode === "resume" ? "确认从断点继续" : "确认本次行程",
     '<p>请确认 MuMu 内已登录正确角色。程序会在后台操作游戏，可能消耗游戏资源。使用自动化可能违反游戏规则，存在账号风险。</p><div class="notice">' +
@@ -577,7 +610,13 @@ function confirmRun(mode) {
       esc(p().channel) +
       " · " +
       p().port +
-      '</div><div class="choices"><p>' +
+      (pending?.startedAt
+        ? "<br>开始于 " + esc(new Date(pending.startedAt).toLocaleString("zh-CN", { hour12: false }))
+        : "") +
+      (last ? "<br>中断于 " + esc(last) : "") +
+      "</div>" +
+      review +
+      '<div class="choices"><p>' +
       list.map(taskPreview).join("<br>") +
       "</p></div>" +
       (reminders.length ? '<div class="notice">' + reminders.join("<br>") + "</div>" : "") +
@@ -723,7 +762,7 @@ async function action(cmd) {
   if (k === "discard")
     return show(
       "放弃断点",
-      "<p>下次运行将从第一项开始，已保存的冷却时间会保留。</p>",
+      reviewNotice(true) + "<p>下次运行将从第一项开始，已保存的冷却时间会保留。</p>",
       btn("dismiss", "取消") + btn("discardNow", "确认放弃", "", "stop"),
     );
   if (k === "discardNow") {

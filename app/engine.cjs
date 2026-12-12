@@ -133,6 +133,32 @@ function changedPixels(before, after, fraction) {
   }
   return false;
 }
+// ADB can lose its reply after the device has acted. Record intent before
+// dispatch and never infer a successful purchase from this record alone.
+function protect(host, action, item, label) {
+  const point = action.name + "/" + action.id;
+  const checkpoint = "attempt/" + point + "/" + item;
+  if (host.rpc("protect", { point, checkpoint, label }) !== true)
+    host.stop("未能保存本次操作记录，已取消点击");
+}
+function excludeAttempts(action, resume, log) {
+  const prefix = "attempt/" + action.name + "/" + action.id + "/";
+  if (action.name === "收取资源" && resume.has(prefix + "领取")) {
+    log("收取资源 · 上次已确认操作，请核对奖励，本次不重复领取");
+    return true;
+  }
+  if (action.name !== "购物") return false;
+  const remaining = {};
+  for (const [item, count] of Object.entries(action.shopping)) {
+    if (resume.has(prefix + item))
+      log(action.map + action.placeName + " · 请核对上次的 " + item + " × " + count + "，本次不再购买");
+    else remaining[item] = count;
+  }
+  if (!Object.keys(remaining).length) return true;
+  action.shopping = remaining;
+  action.objectName = JSON.stringify(remaining);
+  return false;
+}
 async function checkPurchase(c, host, exec, action, item, balance, unitPrice) {
   const v = c.v6;
   const { name, number, price } = item;
@@ -188,6 +214,12 @@ async function checkPurchase(c, host, exec, action, item, balance, unitPrice) {
     host.sleep(200);
     if (changedPixels(before, await sample(), 0.003)) host.stop("确认期间商品发生变化，已取消购买");
   }
+  protect(
+    host,
+    action,
+    name,
+    action.map + action.placeName + " · " + name + " × " + number + " · " + cost / 1000 + " 两",
+  );
 }
 function configure(c, host, profile, frame, io) {
   const { v6: v, phone } = c;
@@ -264,11 +296,11 @@ async function collectionSample(c, host, area) {
     host.freeze(false);
   }
 }
-async function world(c, host, collect) {
+async function world(c, host, action) {
   const v = c.v6;
   await v.popup.openWorldMapAsync(host, false);
   if (!(await v.popup.isInWorldMapAsync(host))) throw Error("世界地图未出现");
-  if (collect) {
+  if (action.name === "收取资源") {
     const area = c.世界地图.收取资源;
     const before = await collectionSample(c, host, area);
     if (!before) throw Error("确认前已离开世界地图");
@@ -279,7 +311,7 @@ async function world(c, host, collect) {
       useLastFrame: true,
     });
     const after = await collectionSample(c, host, area);
-    if (!yes) {
+    if (yes !== true) {
       if (after) await v.popup.closeWorldMapAsync(host);
       // No collection tap was sent. The user may inspect this button again
       // when explicitly resuming, unlike a point already handled in game.
@@ -289,6 +321,7 @@ async function world(c, host, collect) {
     }
     if (!after) throw Error("确认期间已离开世界地图");
     if (changedPixels(before, after, 0.2)) throw Error("确认期间按钮发生变化，已取消点击");
+    protect(host, action, "领取", "世界地图 · 收取资源");
     v.zdjl.click(host, area);
     host.sleep(1300);
     if (
@@ -307,7 +340,7 @@ async function perform(c, host, a, io) {
   const pos = await stable(c, host, io);
   if (a.name === "定位检查") return pos.map + " (" + pos.x + ", " + pos.y + ")";
   if (a.name === "世界地图巡检" || a.name === "收取资源") {
-    await world(c, host, a.name === "收取资源");
+    await world(c, host, a);
     return "已确认返回主界面";
   }
   v.action.manager.actions = [a];
@@ -355,6 +388,7 @@ async function run(io) {
   const c = setup(host, p),
     v = c.v6;
   const groups = prepare(c, p);
+  const resume = new Set(io.resume);
   if (!groups.length) throw Error("请选择至少一项任务");
   const frame = host.getFrame();
   configure(c, host, p, frame, io);
@@ -362,7 +396,7 @@ async function run(io) {
     v.data.actionExecuteTime.setEndTime(host, id, time);
   for (const { task, actions } of groups) {
     const name = task.name;
-    if (io.resume?.includes("skip/" + name)) {
+    if (resume.has("skip/" + name)) {
       io.emit({ type: "result", name, status: "skip", complete: 0, skipped: actions.length });
       continue;
     }
@@ -371,12 +405,16 @@ async function run(io) {
     for (const [index, a] of actions.entries()) {
       const checkpoint = name + "/" + a.id;
       const skippedPoint = "skip-point/" + checkpoint;
-      if (io.resume?.includes(skippedPoint)) {
+      if (resume.has(skippedPoint)) {
         skipped++;
         continue;
       }
-      if (io.resume?.includes(checkpoint)) {
+      if (resume.has(checkpoint)) {
         complete++;
+        continue;
+      }
+      if (resume.size && excludeAttempts(a, resume, io.log)) {
+        skipped++;
         continue;
       }
       io.emit({
@@ -415,4 +453,4 @@ async function run(io) {
     });
   }
 }
-module.exports = { createHost, configure, crop, locate, stable, perform, run };
+module.exports = { createHost, configure, crop, locate, stable, perform, run, excludeAttempts };

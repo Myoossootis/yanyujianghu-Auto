@@ -90,6 +90,21 @@ class Session {
           this.preview(result);
           this.lastPreview = Date.now();
         }
+      } else if (method === "protect") {
+        const { point, checkpoint, label } = params;
+        if (
+          !["购物", "收取资源"].includes(this.active) ||
+          !point.startsWith(this.active + "/") ||
+          !checkpoint.startsWith("attempt/" + point + "/") ||
+          this.resume.has(checkpoint)
+        )
+          throw Error("本次已记录该操作或任务已切换，已阻止重复点击");
+        if (this.paused || this.frameEpoch !== this.pauseEpoch) throw Error("画面已过期，未发送操作");
+        // Wait for the same synchronous disk write used by normal checkpoints.
+        // If it fails, the worker must never get permission to dispatch the tap.
+        result = this.emit({ type: "checkpoint", name: this.active, checkpoint, point, label });
+        if (result !== true) throw Error("无法保存操作记录，已取消点击");
+        this.resume.add(checkpoint);
       } else if (method === "input") {
         if (this.paused) throw Error("暂停期间拦截输入，请重新检查画面");
         if (this.active === "定位检查") throw Error("定位模式禁止输入");
