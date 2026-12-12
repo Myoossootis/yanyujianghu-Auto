@@ -473,6 +473,47 @@ module.exports = async function testDesktop(win) {
     assert.match(preview, /南阳药铺.*第 4 个/);
     await click("dismiss");
   }
+  async function checkWeekly() {
+    await click("view:grid");
+    await input("#search", "");
+    await click("filter:周常");
+    await checkLibrary();
+    assert.equal(await run(() => document.querySelectorAll(".card").length), 1);
+    assert.match(await run(() => document.querySelector(".card").innerText), /每周一次/);
+    await pickTask("九幽");
+    await ready("#modal[open] .weeklyRoute");
+    assert.equal(await run(() => document.querySelectorAll(".weeklyRoute li").length), 5);
+    assert.equal(await run(() => document.querySelectorAll("#taskMode, #modal select").length), 0);
+    assert.match(await run(() => document.querySelector(".weeklyRoute").innerText), /3, 7 → 5, 17/);
+    assert.match(
+      await run(() => document.querySelector("#modal").innerText),
+      /神秘老者[\s\S]*快捷战斗[\s\S]*全选攻击[\s\S]*石门[\s\S]*05:00/,
+    );
+    assert(
+      await run(() => {
+        const m = document.querySelector("#modal");
+        return m.scrollWidth <= m.clientWidth && m.getBoundingClientRect().bottom <= innerHeight;
+      }),
+    );
+    if (scene === "weekly") return shot();
+    await click("commit");
+    await click("filter:全部");
+    await click("view:home");
+    assert.equal(
+      await run(() => p().queue.filter((t) => t.name === "九幽" && t.enabled && !t.loop).length),
+      1,
+    );
+    assert.match(await run(() => document.querySelector("#queue").innerText), /每周一次.*快捷战斗.*出口结算/);
+    await click("start");
+    await ready("#modal[open]");
+    assert.match(await run(() => document.querySelector("#modal").innerText), /当前队伍消耗本周挑战机会/);
+    await click("dismiss");
+    await run(() => {
+      (state.cooldowns[Schedule.cooldownKey(p())] ??= {})[Schedule.trial] = Date.now();
+      queue();
+    });
+    assert.match(await run(() => document.querySelector("#queue").innerText), /本周已记录/);
+  }
   async function checkDungeons() {
     await click("view:grid");
     await run(() => {
@@ -778,6 +819,7 @@ module.exports = async function testDesktop(win) {
   if (["puppet", "hunt"].includes(scene)) return checkTraining();
   if (["travel", "formations", "trial", "tea"].includes(scene)) return checkOptions();
   if (scene === "dungeons") return checkDungeons();
+  if (scene === "weekly") return checkWeekly();
   if (scene === "vitals") return checkVitals();
   if (scene === "escort") return checkEscort();
   if (scene === "shop") return checkShop();
@@ -830,13 +872,13 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   await click("view:grid");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 60);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 61);
   await checkLibrary();
   await click("cadence:loop");
   assert.equal(await run(() => document.querySelectorAll(".card").length), 26);
   assert.equal(await run(() => document.querySelectorAll(".card .singleLabel").length), 0);
   await click("cadence:once");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 34);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 35);
   await click("cadence:all");
   await run(() => {
     const f = document.querySelector("#search");
@@ -992,6 +1034,7 @@ module.exports = async function testDesktop(win) {
   await checkTraining();
   await checkOptions();
   await checkDungeons();
+  await checkWeekly();
   await checkQueueScroll();
   console.log("PASS desktop");
 };

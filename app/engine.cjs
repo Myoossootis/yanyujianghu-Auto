@@ -6,6 +6,8 @@ const { escortStep } = require("./escort.cjs");
 const { roundTotal } = require("./training.cjs");
 const { withTaskOptions } = require("./task-options.cjs");
 const Dungeons = require("./ui/dungeons.js");
+const { weekly, scene } = require("./jiuyou-flow.cjs");
+const Schedule = require("./ui/schedule.js");
 function crop(frame, box) {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
   if (
@@ -481,6 +483,11 @@ async function dungeonStep(c, a, profile, execute) {
 }
 async function perform(c, host, a, io) {
   const v = c.v6;
+  if (a.name === "九幽") {
+    if (v.role.jump.type === v.const.speed.escort) v.role.jump.type = v.const.speed.walk;
+    syncJumpRouting(v);
+    return weekly(c, host, io, () => stable(c, host, io));
+  }
   const pos = await stable(c, host, io);
   if (a.name === "定位检查") return pos.map + " (" + pos.x + ", " + pos.y + ")";
   if (a.name === "世界地图巡检" || a.name === "收取资源") {
@@ -574,8 +581,16 @@ async function run(io) {
   // changing shute's maps for a particular jump. Format the maps only once.
   const c = setup(host, io.scan ? { ...p, roleInfo: null } : p),
     v = c.v6;
-  if (io.scan) {
-    configure(c, host, p, host.getFrame(), io);
+  if (io.scan) configure(c, host, p, host.getFrame(), io);
+  // Never open the role panel over a ferry, elder or active trial screen.
+  const enabled = p.queue.filter((t) => t.enabled !== false);
+  const onlyWeekly = enabled.length === 1 && enabled[0].name === "九幽";
+  const skipScan =
+    io.scan === "before" &&
+    (((onlyWeekly || p.pendingTrial) && Schedule.attempted(io.cooldowns)) ||
+      ((p.pendingTrial || enabled[0]?.name === "九幽") && (await scene(c, host))));
+  if (skipScan && !onlyWeekly) applyRole(c, host, p);
+  if (io.scan && !skipScan) {
     const result = await recognizeRole(c, host, (text) => io.emit({ type: "scanning", text }));
     host.assertHealthy();
     const roleInfo = { ...result, at: Date.now() };
@@ -589,7 +604,7 @@ async function run(io) {
   if (!groups.length) throw Error("请选择至少一项任务");
   if (!io.scan) configure(c, host, p, host.getFrame(), io);
   for (const [id, time] of Object.entries(io.cooldowns || {}))
-    v.data.actionExecuteTime.setEndTime(host, id, time);
+    if (id !== Schedule.trial) v.data.actionExecuteTime.setEndTime(host, id, time);
   const loops = cycleSlots(
     v,
     groups.filter((g) => g.task.loop),

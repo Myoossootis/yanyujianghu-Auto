@@ -885,6 +885,45 @@ header {
   margin: 0 auto 12px;
   opacity: 0.65;
 }
+.weeklyRoute {
+  margin: 18px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.weeklyRoute li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 0 13px 4px;
+  position: relative;
+}
+.weeklyRoute li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  background: var(--green);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px var(--soft);
+}
+.weeklyRoute li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  width: 2px;
+  height: calc(100% - 16px);
+  top: calc(50% - 1px);
+  background: var(--line);
+}
+.weeklyRoute small {
+  display: block;
+  margin-top: 4px;
+}
+.weeklyRoute span {
+  margin-left: auto;
+  color: var(--green);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
 .filters {
   display: flex;
   flex-wrap: wrap;

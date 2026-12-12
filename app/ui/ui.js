@@ -198,7 +198,11 @@ function tile(d) {
 function detail(t, d) {
   return [baseDetail(t, d), ...fieldSummary(t, d)].filter(Boolean).join(" · ");
 }
+function trialRecorded() {
+  return Schedule.attempted(state.cooldowns?.[Schedule.cooldownKey(p())]);
+}
 function baseDetail(t, d) {
+  if (d.weekly) return (trialRecorded() ? "本周已记录" : "每周一次") + " · 快捷战斗 · 全选攻击 · 出口结算";
   if (d.hunt || d.training) return taskTrainingDetail(t, d);
   if (t.name === "运镖")
     return t.escortMode === "partner"
@@ -426,7 +430,11 @@ function queue() {
               "<b>" +
               title +
               "</b><small>" +
-              (loop ? "按冷却执行，直至停止" : "每次行程执行一遍") +
+              (loop
+                ? "按冷却执行，直至停止"
+                : blocks.some((b) => b.d?.weekly)
+                  ? "按顺序执行，周常每周一次"
+                  : "每次行程执行一遍") +
               "</small>" +
               (blocks[0].loop !== blocks.at(-1).loop
                 ? '<label class="checkAll"><input type="checkbox" data-bulk="' +
@@ -739,11 +747,15 @@ function cards() {
           '</p><div class="bar"><small class="' +
           (d.repeatable ? "cycleLabel" : "singleLabel") +
           '">' +
-          icon(d.repeatable ? "refresh" : "check") +
+          icon(d.weekly ? "home" : d.repeatable ? "refresh" : "check") +
           esc(
-            d.repeatable
-              ? "可循环 · " + (cds.length > 1 ? "按点冷却" : d.cd)
-              : "一次性" + (d.cd ? " · " + d.cd : ""),
+            d.weekly
+              ? trialRecorded()
+                ? "本周已记录"
+                : "每周一次"
+              : d.repeatable
+                ? "可循环 · " + (cds.length > 1 ? "按点冷却" : d.cd)
+                : "一次性" + (d.cd ? " · " + d.cd : ""),
           ) +
           "</small>" +
           (d.reason
@@ -1049,6 +1061,7 @@ function settings() {
 let editing,
   pointQuery = "";
 const confirmationHints = {
+  九幽: "九幽将用当前队伍消耗本周挑战机会，快捷战斗后直接退出结算。休息可能产生客栈费用。",
   购物: "购物需在场逐笔确认商品、数量和金额。",
   收取资源: "收取资源需在场确认。这会收取已放置傀儡的产出。想让角色亲自采集，请选「采集」。",
 };
@@ -1691,6 +1704,31 @@ function saveTraining(d, t) {
   }
   return true;
 }
+function weeklyRoute() {
+  const points = [
+    ["洛阳 · 水井", "夜间直接下井，其他时辰先休息", "27, 31"],
+    ["鬼市 · 摆渡人", "从井底走到渡口，摆渡后上岸", "3, 7 → 5, 17"],
+    ["黄泉路 · 神秘老者", "使用当前队伍进入九幽试炼", "20, 4"],
+    ["快捷战斗", "按本次通关进度领取加成", "全选攻击"],
+    ["石门 · 退出结算", "沿右侧通道找出口，保留已获收益", "不再挑战"],
+  ];
+  return (
+    '<div class="title">' +
+    tag("周常") +
+    tag(trialRecorded() ? "本周已记录" : "每周一次") +
+    tag("夜间") +
+    '</div><ol class="weeklyRoute">' +
+    points
+      .map(
+        ([title, desc, coords]) =>
+          "<li><div><b>" + title + "</b><small>" + desc + "</small></div><span>" + coords + "</span></li>",
+      )
+      .join("") +
+    "</ol><small>北京时间每周一 05:00 重置。" +
+    (trialRecorded() ? "本周不会再次开启试炼。" : "不占每日 4 次副本额度。") +
+    "</small>"
+  );
+}
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
@@ -1713,40 +1751,42 @@ function edit(d, i = -1) {
   const multi = d.points.length > 0;
   show(
     d.name,
-    (d.name === "运镖"
-      ? '<div class="title">' +
-        tag("洛阳 · 扬威镖局") +
-        tag("一次性", "idle") +
-        '</div><div id="escortMode">' +
-        escortOptions(t) +
-        "</div>"
-      : d.training
+    (d.weekly
+      ? weeklyRoute()
+      : d.name === "运镖"
         ? '<div class="title">' +
-          tag("泰安镇 · 6, 40") +
+          tag("洛阳 · 扬威镖局") +
           tag("一次性", "idle") +
-          '</div><section id="puppetControls">' +
-          puppetControls() +
-          "</section>" +
-          field(
-            "训练后自动修复",
-            '<input type="checkbox" class="switch" role="switch" id="puppetRepair" ' +
-              checked(t.puppet?.repair !== false) +
-              ">",
-            "尝试修复傀儡，可能消耗材料",
-          )
-        : d.hunt
-          ? '<div class="title">' + tag("每组 6 体力") + tag("一次性", "idle") + "</div><br>"
-          : multi
-            ? ""
-            : "<p>" +
-              esc(d.desc || d.name) +
-              '</p><div class="title">' +
-              [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
-                .filter(Boolean)
-                .map((x) => tag(x))
-                .join("") +
-              (d.repeatable ? "" : tag("一次性", "idle")) +
-              "</div><br>") +
+          '</div><div id="escortMode">' +
+          escortOptions(t) +
+          "</div>"
+        : d.training
+          ? '<div class="title">' +
+            tag("泰安镇 · 6, 40") +
+            tag("一次性", "idle") +
+            '</div><section id="puppetControls">' +
+            puppetControls() +
+            "</section>" +
+            field(
+              "训练后自动修复",
+              '<input type="checkbox" class="switch" role="switch" id="puppetRepair" ' +
+                checked(t.puppet?.repair !== false) +
+                ">",
+              "尝试修复傀儡，可能消耗材料",
+            )
+          : d.hunt
+            ? '<div class="title">' + tag("每组 6 体力") + tag("一次性", "idle") + "</div><br>"
+            : multi
+              ? ""
+              : "<p>" +
+                esc(d.desc || d.name) +
+                '</p><div class="title">' +
+                [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
+                  .filter(Boolean)
+                  .map((x) => tag(x))
+                  .join("") +
+                (d.repeatable ? "" : tag("一次性", "idle")) +
+                "</div><br>") +
       (d.repeatable
         ? '<div class="modeRow"><div>执行方式<small>循环会按冷却重复，直到手动停止</small></div><div id="taskMode">' +
           modeButtons(t.loop, null, t.name) +
@@ -2043,6 +2083,12 @@ function points() {
 }
 function taskPreview(t) {
   const d = def(t.name);
+  if (d.weekly)
+    return esc(
+      t.name +
+        " · " +
+        (trialRecorded() ? "本周已记录，不再开启" : "每周一次 · 快捷战斗 · 全选攻击 · 出口结算"),
+    );
   if (d.training || d.hunt) return esc(t.name + " · " + detail(t, d));
   if (t.name === "运镖") return esc(detail(t, d));
   if (t.name === "采集")
@@ -2121,11 +2167,18 @@ function confirmRun(mode) {
   }
   const once = list.filter((t) => !t.loop),
     loops = list.filter((t) => t.loop);
-  const reminders = list.map((t) => confirmationHints[t.name]).filter(Boolean);
+  const reminders = list
+    .map((t) =>
+      t.name === "九幽" && mode !== "scheduled" && trialRecorded()
+        ? "本周九幽已记录，不会再次开启试炼。"
+        : confirmationHints[t.name],
+    )
+    .filter(Boolean);
   const review = mode === "resume" ? reviewNotice() : "";
   const pending = mode === "resume" && state.checkpoints[p().id];
   const current = pending?.current;
-  if (mode === "resume" && !review) reminders.unshift("上次中断的点位会重新执行，请先核对已完成的操作。");
+  if (mode === "resume" && !review && current?.name !== "九幽")
+    reminders.unshift("上次中断的点位会重新执行，请先核对已完成的操作。");
   const last = current
     ? [current.name, current.point, current.index + 1 + "/" + current.total].join(" · ")
     : "";
@@ -2653,6 +2706,10 @@ async function action(cmd) {
   if (invalidated) notify("队列或设备已更改，请重新启用每日计划");
 }
 function event(e) {
+  if (e.type === "jiuyou") {
+    (state.cooldowns[Schedule.cooldownKey(p())] ??= {})[Schedule.trial] = e.at;
+    status.九幽 = { state: "current", text: e.settled ? "已退出结算" : "本周已记录 · 快捷战斗" };
+  }
   if (e.type === "round") {
     const { name, used, total } = e.info;
     if (e.dungeonToday) (state.dungeonLedger ??= {})[Dungeons.key(p())] = e.dungeonToday;
@@ -2782,6 +2839,7 @@ function event(e) {
     paused = false;
     activeName = null;
     state.checkpoints = e.checkpoints;
+    if (e.cooldowns) state.cooldowns = e.cooldowns;
     if (e.name) status[e.name] = { state: e.type === "failure" ? "error" : "stop", text: e.text };
     if (e.type === "failure") notify(e.text);
     if (origin === "tune" && e.type === "end") view = "tune";

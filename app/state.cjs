@@ -2,6 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { gamePackage } = require("./adb.cjs");
 const Dungeons = require("./ui/dungeons.js");
+const { cooldownKey, attempted, trial } = require("./ui/schedule.js");
+const { readTrials } = require("./jiuyou-store.cjs");
 function initial() {
   return {
     active: 1,
@@ -58,6 +60,12 @@ function recordRole(state, p, scan, info) {
 function due(state, now) {
   const p = state.profiles.find((x) => x.id === state.active);
   if (!p?.scheduled || !state.accepted || state.last[p.id] === dayKey(now)) return false;
+  if (
+    p.queue?.some((t) => t.name === "九幽" && t.enabled !== false) &&
+    !p.queue.some((t) => t.name !== "九幽" && t.enabled !== false) &&
+    attempted(state.cooldowns?.[cooldownKey(p)], now)
+  )
+    return false;
   const [hour, min] = p.at.split(":").map(Number);
   return now.getHours() === hour && now.getMinutes() === min;
 }
@@ -142,11 +150,6 @@ function matchesCheckpoint(saved, current) {
   } catch {
     return false;
   }
-}
-function cooldownKey(p) {
-  const key = [p.port, p.role];
-  if (p.channel !== "原脚本（yuedong）") key.push(p.channel);
-  return JSON.stringify(key);
 }
 function migrate(state) {
   // Older versions shared one global port. An inactive plan may have been
@@ -249,7 +252,12 @@ function save(dir, state) {
 }
 function read(dir) {
   const file = path.join(dir, "plans.json");
-  return fs.existsSync(file) ? migrate(JSON.parse(fs.readFileSync(file, "utf8"))) : initial();
+  const state = fs.existsSync(file) ? migrate(JSON.parse(fs.readFileSync(file, "utf8"))) : initial();
+  for (const [key, { at }] of Object.entries(readTrials(dir))) {
+    const cd = (state.cooldowns[key] ??= {});
+    cd[trial] = Math.max(cd[trial] || 0, at);
+  }
+  return state;
 }
 module.exports = {
   scanMode,

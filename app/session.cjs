@@ -3,6 +3,7 @@ const { Worker } = require("node:worker_threads");
 const { Device } = require("./adb.cjs");
 const { roundTotal } = require("./training.cjs");
 const Dungeons = require("./ui/dungeons.js");
+const Schedule = require("./ui/schedule.js");
 class Session {
   constructor({ profile, resume, cooldowns, port, emit, preview, device, scan }) {
     this.emit = emit;
@@ -159,6 +160,21 @@ class Session {
         if (dungeon) this.profile.dungeonToday = dungeon;
         this.profile.pendingRound = params;
         this.working = 0;
+        result = true;
+      } else if (method === "jiuyou") {
+        if (
+          this.active !== "九幽" ||
+          !this.profile.queue.some((t) => t.name === "九幽" && t.enabled !== false && !t.loop)
+        )
+          throw Error("当前任务不允许开始九幽试炼");
+        if (this.paused || !this.lastFrame || this.frameEpoch !== this.pauseEpoch)
+          throw Error("九幽确认画面已过期，未继续操作");
+        const settled = params?.settled === true;
+        if (!settled && Schedule.attempted(this.cooldowns)) throw Error("本周已记录九幽试炼，未再次确认");
+        const at = Date.now();
+        if (this.emit({ type: "jiuyou", at, settled }) !== true)
+          throw Error(settled ? "九幽已退出，保存结算记录失败" : "本周已记录试炼或记录写入失败，未确认进入");
+        this.cooldowns[Schedule.trial] = at;
         result = true;
       } else if (method === "escort") {
         if (

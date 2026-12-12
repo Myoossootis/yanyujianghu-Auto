@@ -6,6 +6,8 @@ const { discover, Device } = require("./adb.cjs");
 const { createReader } = require("./vitals.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
 const Dungeons = require("./ui/dungeons.js");
+const Schedule = require("./ui/schedule.js");
+const { reserveTrial, finishTrial } = require("./jiuyou-store.cjs");
 const { verify, sourcePath } = require("./shute.cjs");
 const {
   initial,
@@ -155,6 +157,7 @@ function start(mode) {
   // Only a saved run can supply the escort cursor. Never read it from the editor.
   delete p.pendingEscort;
   delete p.pendingRound;
+  p.pendingTrial = mode === "resume" && trip?.current?.name === "九幽";
   const dungeonKey = Dungeons.key(p);
   p.dungeonToday = state.dungeonLedger?.[dungeonKey];
   if (mode === "resume" && trip?.round) p.pendingRound = trip.round;
@@ -216,6 +219,17 @@ function start(mode) {
       case "log":
         log(e.text);
         return;
+      case "jiuyou": {
+        if (offline || !trip || trip.current?.name !== "九幽") return false;
+        if (!e.settled && Schedule.attempted(cooldowns)) return false;
+        const write = e.settled ? finishTrial : reserveTrial;
+        if (!write(data, p, new Date(e.at))) return false;
+        cooldowns[Schedule.trial] = e.at;
+        persist();
+        if (!e.settled) log("九幽 · 已记录本周试炼，使用当前队伍");
+        emit(e);
+        return true;
+      }
       case "round":
       case "escort": {
         const name = e.type === "escort" ? "运镖" : e.info.name;
@@ -302,6 +316,7 @@ function start(mode) {
           log(e.text, "error");
         }
         e.checkpoints = state.checkpoints;
+        e.cooldowns = state.cooldowns;
         break;
     }
     emit(e);

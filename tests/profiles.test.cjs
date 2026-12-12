@@ -346,6 +346,7 @@ async function viewModel(tasks = [], queue) {
     clearTimeout() {},
   });
   vm.runInContext(fs.readFileSync(require.resolve("../app/ui/dungeons.js"), "utf8"), ui);
+  vm.runInContext(fs.readFileSync(require.resolve("../app/ui/schedule.js"), "utf8"), ui);
   vm.runInContext(fs.readFileSync(require.resolve("../app/ui/ui.js"), "utf8"), ui);
   await new Promise((resolve) => setImmediate(resolve));
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };

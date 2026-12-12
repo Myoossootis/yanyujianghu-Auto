@@ -36,6 +36,21 @@ function patchOnce(code, original, replacement, label) {
   if (parts.length !== 2) throw Error("无法定位" + label + "步骤，已停止加载");
   return parts.join(replacement);
 }
+function guardGhostMarket(code) {
+  // Step 48 already handles travel, night, the well and map loading. Only
+  // this route needs a verified ferry instead of assuming button one worked.
+  const well = 'await v6.popup.openObjectDialogAsync(n);let t=await v6.api.findImageAsync(n,"下井");';
+  const ferry =
+    "await v6.go.toAsync(n,3,7);await v6.popup.openNpcDialogAsync(n);" +
+    'await v6.api.clickButtonAndCheckAsync(n,对话框.按钮1);v6.cursor={map:"鬼市",x:5,y:17}';
+  code = patchOnce(code, well, "if(window.jiuyou)await window.jiuyou.well();" + well, "鬼市水井");
+  return patchOnce(
+    code,
+    ferry,
+    "if(window.jiuyou)await window.jiuyou.ferry();else{" + ferry + "}",
+    "鬼市摆渡",
+  );
+}
 function guardHunt(code) {
   // Count a group before navigation can trigger it. Keep the original route
   // order across a resume, including the wrap back to the first target.
@@ -91,6 +106,7 @@ function load(host = {}, log = () => {}) {
     let code = step.jsCode;
     if (i === 29) code = guardHunt(code);
     if (i === 32) code = guardPuppet(guardEscort(guardShop(code)));
+    if (i === 48) code = guardGhostMarket(code);
     vm.runInContext(code, context, { filename: "shute-" + i + ".js", timeout: 4000 });
   }
   return context;

@@ -3,6 +3,7 @@ const { trainingOptions, configureTraining } = require("./training.cjs");
 const { fieldsFor, taskOverrides, travelFields, configureExtras } = require("./task-options.cjs");
 const { gamePackage } = require("./adb.cjs");
 const Dungeons = require("./ui/dungeons.js");
+const Schedule = require("./ui/schedule.js");
 const special = ["定位检查", "世界地图巡检"];
 // Only fold the display. Keep the original task names and point IDs on disk,
 // so an existing checkpoint and its cooldowns still refer to the same place.
@@ -140,6 +141,19 @@ function catalog(c) {
     options: [],
     points: [],
   }));
+  tasks.push({
+    name: "九幽",
+    group: "周常",
+    map: "鬼市",
+    x: 20,
+    y: 4,
+    time: "夜间",
+    desc: "夜入鬼市，以当前队伍快捷战斗。加成全选攻击，找到出口后结算。",
+    weekly: true,
+    repeatable: false,
+    options: [],
+    points: [],
+  });
   for (const config of Object.values(v.action.configs)) {
     const j = config._json;
     const name = j.name;
@@ -263,6 +277,7 @@ function expand(v, def, task) {
   const value = def.options.length ? (task.value ?? def.options[0]) : true;
   if (def.options.length && !def.options.includes(value)) throw Error("无效的任务参数");
   if (special.includes(name)) return [{ name, id: name, map: "原地" }];
+  if (name === "九幽") return [{ name, id: Schedule.trial, map: def.map, x: def.x, y: def.y, weekly: true }];
   const chosen = new Set();
   if (def.points.length) {
     const area = { 采集: "_materials", 宰杀: "_annimals", 购物: "_goods" }[name];
@@ -324,7 +339,8 @@ function prepare(c, profile) {
       seen.add(task.name);
       const actions = expand(c.v6, def, task);
       for (const a of actions)
-        if (!special.includes(a.name) && !c.v6.executor.get(a)) throw Error("未找到执行器 " + a.name);
+        if (a.name !== "九幽" && !special.includes(a.name) && !c.v6.executor.get(a))
+          throw Error("未找到执行器 " + a.name);
       return { task, actions };
     });
 }

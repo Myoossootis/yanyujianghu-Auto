@@ -74,7 +74,10 @@ class Connection {
     if (this.error) throw this.error;
     if (this.active) throw Error("设备请求尚未结束");
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.close(Error("MuMu 响应超时")), 12000);
+      // A cold local connection can take over 30 s on MuMu. Only extend
+      // the opening read; never resend a tap or wait longer to acknowledge it.
+      const startup = !this.socket && command === focus + "; wm density";
+      const timer = setTimeout(() => this.close(Error("MuMu 响应超时")), startup ? 45000 : 12000);
       this.active = { resolve, reject, timer, command, id: ++this.sequence, chunks: [], size: 0 };
       if (!this.socket) this.open();
       else {
