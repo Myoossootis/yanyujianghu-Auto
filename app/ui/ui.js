@@ -1,5 +1,8 @@
 const $ = (s) => document.querySelector(s);
 const paths = {
+  energy: "M13 2 4 14h7l-1 8 10-13h-8z",
+  silver: "M3 7c0-5 18-5 18 0s-18 5-18 0v10c0 5 18 5 18 0V7M3 12c0 5 18 5 18 0",
+  gold: "M2 9q10 5 20 0l-4 9H6zM7 10a5 5 0 0 1 10 0",
   home: "M4 5h16v15H4zM8 3v4m8-4v4M4 10h16M8 15l2 2 5-4",
   grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
   log: "M5 4h14v16H5zM9 8h6M9 12h6M9 16h4",
@@ -60,6 +63,8 @@ let state,
   status = {},
   locationInfo,
   frame,
+  vitals,
+  escort,
   toastTimer,
   ask = false,
   activeName,
@@ -189,6 +194,10 @@ function tile(d) {
   return '<span class="tile ' + klass + '">' + icon(key) + "</span>";
 }
 function detail(t, d) {
+  if (t.name === "运镖")
+    return t.escortMode === "partner"
+      ? "伙伴运镖 · 空闲 90 级 · 约 5 分钟后领银"
+      : "亲自运镖 · 洛阳 · shute 原路线";
   if (t.name === "采集") {
     const order = routeOrder(t);
     if (!order.length) return "选择资源点并排好顺序";
@@ -315,7 +324,7 @@ function home() {
     esc(p().name) +
     '</h2><div class="title" id="summary"></div></section>' +
     basicsBar() +
-    '<section class="panel fill"><div class="bar"><div class="title"><h2>执行队列</h2><div id="phaseJump"></div></div>' +
+    '<section class="panel fill"><div class="bar queueBar"><div class="title"><h2>执行队列</h2><div id="phaseJump"></div></div><label class="checkAll"><input type="checkbox" id="queueAll" data-bulk="all">全选</label>' +
     btn("view:grid", "添加任务", "plus", "link", run ? "disabled" : "") +
     '</div><div class="queue scroll" id="queue"></div><div class="progress"><div id="meter"></div></div><div id="controls" class="footer"></div></section></div>' +
     '<div class="column"><section class="panel device" id="device"></section><section class="panel fill"><div class="bar"><h2>运行动态</h2>' +
@@ -325,8 +334,15 @@ function home() {
   device();
   logs();
 }
+function selectionBox(el, count, total, locked = false) {
+  if (!el) return;
+  el.checked = total > 0 && count === total;
+  el.indeterminate = count > 0 && count < total;
+  el.disabled = locked || !total;
+}
 function queue() {
   if (!$("#queue")) return;
+  const top = $("#queue").scrollTop;
   const list = enabled(),
     once = list.filter((t) => !t.loop),
     loops = list.length - once.length,
@@ -361,7 +377,9 @@ function queue() {
           ? esc(scanText)
           : cycling
             ? esc(waiting || (activeName ? "正在执行 · " + activeName : "循环任务准备中"))
-            : done + " / " + once.length + " 项已处理"
+            : escort
+              ? '<span id="escortStatus">' + esc(escortText()) + "</span>"
+              : done + " / " + once.length + " 项已处理"
         : p().scheduled
           ? "每日 " + esc(p().at)
           : loops
@@ -398,7 +416,13 @@ function queue() {
               title +
               "</b><small>" +
               (loop ? "按冷却执行，直至停止" : "每次行程执行一遍") +
-              "</small></div>"
+              "</small>" +
+              (blocks[0].loop !== blocks.at(-1).loop
+                ? '<label class="checkAll"><input type="checkbox" data-bulk="' +
+                  (loop ? "loop" : "once") +
+                  '">本组全选</label>'
+                : "") +
+              "</div>"
             : "") +
           '<div class="row ' +
           (s?.state === "current" ? "current" : "") +
@@ -447,9 +471,28 @@ function queue() {
       })
       .join("") ||
     '<div class="empty">还没有安排任务<br>' + btn("view:grid", "去任务库挑选", "plus", "link") + "</div>";
+  selectionBox($("#queueAll"), list.length, q.length, run);
+  for (const key of ["once", "loop"]) {
+    const subset = q.filter((t) => !!t.loop === (key === "loop"));
+    selectionBox(
+      $('[data-bulk="' + key + '"]'),
+      subset.filter((t) => t.enabled !== false).length,
+      subset.length,
+      run,
+    );
+  }
+  for (const b of blocks)
+    if (b.ids.length > 1)
+      selectionBox(
+        $('[data-toggle="' + b.i + '"]'),
+        b.ids.filter((i) => q[i].enabled !== false).length,
+        b.ids.length,
+        run,
+      );
+  $("#queue").scrollTop = top;
   $("#controls").innerHTML = run
     ? btn(paused ? "continue" : "pause", paused ? "继续执行" : "暂停", paused ? "play" : "pause", "primary") +
-      (scanText
+      (scanText || escort
         ? ""
         : btn("skip", cycling ? "移出本次循环" : "跳过当前", "", "", activeName ? "" : "disabled")) +
       btn("stop", "停止", "stop", "stop")
@@ -463,6 +506,78 @@ function queue() {
           list.length ? "" : "disabled",
         );
 }
+function escortText() {
+  const left = Math.max(0, Math.ceil((escort.until - Date.now()) / 1000));
+  const time = Math.floor(left / 60) + " 分 " + String(left % 60).padStart(2, "0") + " 秒";
+  const stages = {
+    confirming: "正在确认派出",
+    running: left ? "预计 " + time + " 后送达" : "正在核对送达",
+    claiming: "正在领银",
+    done: "已领银",
+  };
+  return escort.name + " · " + stages[escort.phase];
+}
+function sameRole(sample) {
+  const a = p();
+  return (
+    sample &&
+    sample.id === a.id &&
+    sample.role === a.role &&
+    sample.port === a.port &&
+    sample.channel === a.channel
+  );
+}
+function recovery(energy, now = Date.now()) {
+  if (!energy) return "等待读取体力";
+  if (energy.current >= energy.max) return "体力已满";
+  const min = Math.max(0, Math.ceil((energy.until - now) / 60000));
+  return min ? "约 " + Math.floor(min / 60) + " 小时 " + (min % 60) + " 分钟回满" : "预计已回满";
+}
+function updateVitals(e) {
+  if (!sameRole(e)) return;
+  const energy = e.values.energy,
+    old = sameRole(vitals) && vitals.values.energy;
+  if (energy && energy.current < energy.max)
+    energy.until =
+      old?.current === energy.current && old.max === energy.max && old.until > e.at
+        ? old.until
+        : e.at + (energy.max - energy.current) * 240000;
+  vitals = e;
+  renderVitals();
+}
+function renderVitals() {
+  const root = $("#vitals");
+  if (!root) return;
+  const sample = sameRole(vitals) ? vitals : null;
+  const { energy, silver, ingots } = sample?.values || {};
+  const cell = (key, label, value) =>
+    "<div><small>" + icon(key) + label + "</small><strong>" + value + "</strong></div>";
+  root.innerHTML =
+    cell(
+      "energy",
+      "体力",
+      energy ? esc(energy.current) + "<span> / " + esc(energy.max) + "</span>" : "— / —",
+    ) +
+    cell(
+      "silver",
+      "银两",
+      silver ? esc(silver).replace(/[两文]/g, (unit) => "<span>" + unit + "</span>") : "—",
+    ) +
+    cell("gold", "元宝", esc(ingots ?? "—")) +
+    '<small class="recovery"><span id="recoveryText" title="体力低于上限时，按每 4 分钟恢复 1 点估算">' +
+    recovery(energy) +
+    "</span><span>" +
+    (sample
+      ? "上次读取 " + new Date(sample.at).toLocaleTimeString("zh-CN", { hour12: false })
+      : "可点只读定位刷新") +
+    "</span></small>";
+}
+function refreshTimes() {
+  if (escort && $("#escortStatus")) $("#escortStatus").textContent = escortText();
+  if (state && sameRole(vitals) && $("#recoveryText"))
+    $("#recoveryText").textContent = recovery(vitals.values.energy);
+}
+window.setInterval?.(refreshTimes, 1000);
 function device() {
   if (!$("#device")) return;
   const loc = locationInfo;
@@ -481,7 +596,7 @@ function device() {
         ? icon("refresh") + "<strong>正在连接 MuMu</strong><small>请保持角色停在游戏主界面</small>"
         : icon("device") + "<strong>等待游戏画面</strong><small>进入角色主界面后，点击只读定位</small>") +
     "</div>" +
-    '<div class="bar"><small>' +
+    '<section id="vitals" aria-label="角色状态"></section><div class="bar"><small>' +
     esc(
       loc?.ok
         ? loc.map + "  (" + loc.x + ", " + loc.y + ")"
@@ -500,6 +615,7 @@ function device() {
     ) +
     btn("inspect", "只读定位", "pin", "", run ? "disabled" : "") +
     "</div></div>";
+  renderVitals();
 }
 function logs() {
   if (!$("#log")) return;
@@ -930,7 +1046,7 @@ function familyEditor(d, i) {
   editing = { d, i, members: list };
   show(
     d.family,
-    '<p>勾选地点，每处可单独选择执行一次或按冷却循环。</p><div id="memberList"></div>' +
+    '<div class="familyBar"><span>每处可分别设置一次或循环</span><label class="checkAll"><input id="memberAll" type="checkbox">全选</label></div><div id="memberList"></div>' +
       '<div class="memberHint" id="memberHint"></div>',
     btn("dismiss", "取消") + btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
   );
@@ -969,6 +1085,7 @@ function renderMembers() {
   const selected = members.filter((x) => x.chosen),
     looping = selected.filter((x) => x.loop).length;
   const notes = [...new Set(selected.map((x) => x.def.desc).filter(Boolean))];
+  selectionBox($("#memberAll"), selected.length, members.length);
   $("#memberHint").textContent = [
     "已选 " + selected.length + " 处 · 一次 " + (selected.length - looping) + " · 循环 " + looping,
     looping ? "循环持续至手动停止" : "",
@@ -997,6 +1114,30 @@ function saveMembers(q, members) {
     }
   }
 }
+function escortOptions(t) {
+  const partner = t.escortMode === "partner";
+  const option = (key, active, title, sub) =>
+    '<button type="button" data-do="escort:' +
+    key +
+    '" aria-pressed="' +
+    active +
+    '"><span>' +
+    title +
+    "</span><small>" +
+    sub +
+    "</small></button>";
+  return (
+    '<div class="escortChoices" role="group" aria-label="运镖方式">' +
+    option("self", !partner, "亲自运镖", "沿用 shute 路线") +
+    option("partner", partner, "伙伴运镖", "约 5 分钟后领银") +
+    "</div>" +
+    '<p class="escortHint">' +
+    (partner
+      ? "自动选择没有出战标的 90 级伙伴。在镖局等待送达，领取报酬后继续队列。找不到合适伙伴时停止。"
+      : "由主角亲自押镖。接镖后按 shute 原流程识别目的地、赶路并交镖。") +
+    "</p>"
+  );
+}
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
@@ -1005,17 +1146,27 @@ function edit(d, i = -1) {
   t.selected ??= {};
   editing = { d, t, i };
   if (d.name === "采集") return routeEditor();
+  const multi = d.points.length > 0;
   show(
     d.name,
-    "<p>" +
-      esc(d.desc || d.name) +
-      '</p><div class="title">' +
-      [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
-        .filter(Boolean)
-        .map((x) => tag(x))
-        .join("") +
-      (d.repeatable ? "" : tag("一次性", "idle")) +
-      "</div><br>" +
+    (d.name === "运镖"
+      ? '<div class="title">' +
+        tag("洛阳 · 扬威镖局") +
+        tag("一次性", "idle") +
+        '</div><div id="escortMode">' +
+        escortOptions(t) +
+        "</div>"
+      : multi
+        ? ""
+        : "<p>" +
+          esc(d.desc || d.name) +
+          '</p><div class="title">' +
+          [d.group, d.map, d.x >= 0 ? d.x + ", " + d.y : "", d.time, d.cd]
+            .filter(Boolean)
+            .map((x) => tag(x))
+            .join("") +
+          (d.repeatable ? "" : tag("一次性", "idle")) +
+          "</div><br>") +
       (d.repeatable
         ? '<div class="modeRow"><div>执行方式<small>循环会按冷却重复，直到手动停止</small></div><div id="taskMode">' +
           modeButtons(t.loop, null, t.name) +
@@ -1027,23 +1178,110 @@ function edit(d, i = -1) {
             '<select id="option">' + options(d.options, t.value ?? d.options[0]) + "</select>",
           )
         : "") +
-      (d.points.length
-        ? '<input type="search" id="pointSearch" placeholder="筛选地图、资源或商店"><div class="choices" id="points"></div><div class="bar"><span id="pointSummary"></span>' +
-          btn("reset", "清空选择", "", "link") +
-          "</div>"
-        : "") +
-      (confirmationHints[d.name] ? '<div class="notice">' + confirmationHints[d.name] + "</div>" : ""),
+      (multi ? pickEditor(d) : "") +
+      (!multi && confirmationHints[d.name]
+        ? '<div class="notice">' + confirmationHints[d.name] + "</div>"
+        : ""),
     (i >= 0 ? btn("remove:" + i, "移出队列", "", "plain") : "") +
       btn("dismiss", "取消") +
       btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
   );
   if (d.points.length) {
+    modal.className = "pickModal";
     points();
     $("#pointSearch").oninput = (e) => {
       pointQuery = e.target.value;
       points();
+      $("#points").scrollTop = 0;
     };
   }
+}
+function pickEditor(d) {
+  editing.maps = ["", ...new Set(d.points.map((x) => x.map))];
+  editing.place = 0;
+  const shopping = d.name === "购物";
+  return (
+    '<div class="pickTop"><input id="pointSearch" type="search" placeholder="' +
+    (shopping ? "搜索商品、商店或地图" : "搜索地图、资源或坐标") +
+    '"><small>' +
+    esc(confirmationHints[d.name] || d.desc || d.name) +
+    "</small></div>" +
+    '<div class="pickGrid"><section><div class="pickHead">地图</div><div class="scroll" id="pickMaps"></div></section>' +
+    '<section><div class="pickHead"><label class="checkAll"><input type="checkbox" id="pickAll"><span id="pickCount"></span></label>' +
+    (shopping ? '<small class="priceHeading">单价</small><small class="qtyHeading">数量</small>' : "") +
+    '</div><div class="scroll" id="points"></div></section>' +
+    '<section><div class="pickHead"><b>已选清单</b>' +
+    btn("reset", "全部清空", "", "link") +
+    '</div><div class="scroll" id="pickList"></div></section></div>' +
+    '<div id="pointSummary"></div>'
+  );
+}
+function pickRow(x, i, t) {
+  const price = x.price != null;
+  return (
+    '<div class="pickRow"><label><input type="checkbox" data-point="' +
+    i +
+    '" ' +
+    checked(t.selected[i]) +
+    "><span>" +
+    esc(x.item) +
+    "</span></label>" +
+    (price
+      ? "<small>" +
+        esc(x.price) +
+        ' 两</small><input aria-label="' +
+        esc(x.item) +
+        '数量" type="number" min="1" max="' +
+        x.max +
+        '" data-qty="' +
+        i +
+        '" value="' +
+        (t.selected[i] || 1) +
+        '" ' +
+        (t.selected[i] ? "" : "disabled") +
+        ">"
+      : "<small>" + esc(x.site.replace("_", ", ")) + "</small>") +
+    "</div>"
+  );
+}
+function renderPickRows() {
+  const { d, t, maps, place } = editing;
+  const top = $("#points").scrollTop;
+  const words = pointQuery.replaceAll("，", ",").trim().split(/\s+/);
+  const groups = new Map();
+  editing.matches = [];
+  editing.counts = new Map();
+  editing.filtered = new Set();
+  d.points.forEach((x, i) => {
+    const name = [x.map, x.site.replace("_", ","), x.item].join(" ");
+    if (!words.every((w) => name.includes(w))) return;
+    editing.filtered.add(i);
+    for (const key of ["", x.map]) editing.counts.set(key, (editing.counts.get(key) || 0) + 1);
+    if (place && x.map !== maps[place]) return;
+    editing.matches.push(i);
+    const section = d.name === "购物" ? x.map + " · " + x.site : x.map;
+    if (!groups.has(section)) groups.set(section, []);
+    groups.get(section).push(i);
+  });
+  editing.sections = [...groups.values()];
+  $("#points").innerHTML =
+    [...groups]
+      .map(
+        ([name, ids], i) =>
+          '<label class="pickGroup"><input type="checkbox" data-section="' +
+          i +
+          '" aria-label="全选' +
+          esc(name) +
+          '">' +
+          esc(name) +
+          "<small>" +
+          ids.length +
+          " 项</small></label>" +
+          ids.map((j) => pickRow(d.points[j], j, t)).join(""),
+      )
+      .join("") || '<div class="empty">当前地图无匹配项</div>';
+  pointSummary();
+  $("#points").scrollTop = top;
 }
 function estimate(d, t) {
   let total = 0;
@@ -1055,9 +1293,57 @@ function estimate(d, t) {
   return "预计 " + total / 1000 + " 两";
 }
 function pointSummary() {
-  const { d, t } = editing;
+  const { d, t, maps, place, matches, counts, sections } = editing;
+  const mapsTop = $("#pickMaps").scrollTop,
+    listTop = $("#pickList").scrollTop;
   $("#pointSummary").textContent =
     "已选 " + Object.keys(t.selected).length + " 项" + (d.name === "购物" ? " · " + estimate(d, t) : "");
+  const chosen = Object.keys(t.selected),
+    totals = new Map();
+  const selectedCount = (ids) => ids.filter((i) => t.selected[i]).length;
+  selectionBox($("#pickAll"), selectedCount(matches), matches.length);
+  $("#pickCount").textContent =
+    (place || pointQuery.trim() ? "全选当前" : "全选") + " · " + matches.length + " 项";
+  sections.forEach((ids, i) => selectionBox($('[data-section="' + i + '"]'), selectedCount(ids), ids.length));
+  $("#pickList").innerHTML =
+    chosen
+      .map((i) => {
+        const x = d.points[i];
+        if (editing.filtered.has(Number(i)))
+          for (const key of ["", x.map]) totals.set(key, (totals.get(key) || 0) + 1);
+        return (
+          '<div class="picked"><div class="details"><strong>' +
+          esc(x.item) +
+          (x.price != null ? " × " + t.selected[i] : "") +
+          "</strong><small>" +
+          esc(x.map + " · " + x.site.replace("_", ", ")) +
+          "</small></div>" +
+          tool("pickDrop:" + i, "close", "移除所选项") +
+          "</div>"
+        );
+      })
+      .join("") || '<div class="empty">' + icon("bag") + "从中间列表勾选</div>";
+  $("#pickMaps").innerHTML = maps
+    .map((map, i) => {
+      const n = totals.get(map) || 0;
+      return (
+        '<button data-do="pickMap:' +
+        i +
+        '" class="' +
+        (i === place ? "chosen" : "") +
+        '" aria-pressed="' +
+        (i === place) +
+        '">' +
+        esc(map || "全部地图") +
+        "<small>" +
+        (n ? "<b>" + n + "</b> / " : "") +
+        (counts.get(map) || 0) +
+        "</small></button>"
+      );
+    })
+    .join("");
+  $("#pickMaps").scrollTop = mapsTop;
+  $("#pickList").scrollTop = listTop;
 }
 function points() {
   const { d, t } = editing;
@@ -1114,45 +1400,16 @@ function points() {
     });
     $("#points").innerHTML = entries.join("") || '<div class="empty">没有匹配的资源点</div>';
     $("#matchCount").textContent = entries.length + " 种材料 · " + editing.matches.length + " 个点";
-    $("#routeAll").disabled = (!editing.map && !pointQuery.trim()) || !entries.length;
-    $("#routeAll").textContent = pointQuery.trim() ? "添加匹配项" : "添加本图";
+    $("#routeAll").disabled = !entries.length;
+    $("#routeAll").textContent = pointQuery.trim() ? "全选匹配项" : editing.map ? "全选本图" : "全选";
     renderRoute();
     return;
   }
-  $("#points").innerHTML =
-    d.points
-      .map((x, i) => {
-        const name = [x.map, x.site.replace("_", ","), x.item].join(" · ");
-        if (!name.includes(pointQuery.trim())) return "";
-        return (
-          '<label class="choice"><input data-point="' +
-          i +
-          '" type="checkbox" ' +
-          checked(t.selected[i]) +
-          "><span>" +
-          esc(name) +
-          "</span>" +
-          (x.price !== undefined
-            ? "<small>" +
-              x.price +
-              ' 两</small><input type="number" min="1" max="' +
-              x.max +
-              '" data-qty="' +
-              i +
-              '" value="' +
-              (t.selected[i] || 1) +
-              '" ' +
-              (t.selected[i] ? "" : "disabled") +
-              ">"
-            : "") +
-          "</label>"
-        );
-      })
-      .join("") || "<p>没有匹配项</p>";
-  pointSummary();
+  renderPickRows();
 }
 function taskPreview(t) {
   const d = def(t.name);
+  if (t.name === "运镖") return esc(detail(t, d));
   if (t.name === "采集")
     return (
       esc("逐点采集 · " + routeOrder(t).length + " 个点") +
@@ -1172,9 +1429,25 @@ function taskPreview(t) {
   return esc(parts.join(" · "));
 }
 function reviewNotice(discard = false) {
+  const pending = state.checkpoints[p().id];
+  const trip = pending?.escort;
+  const note = trip
+    ? '<div class="notice">' +
+      esc(trip.name) +
+      " · " +
+      (discard
+        ? "放弃进度后，请在游戏里核对运镖状态和报酬，避免再次接镖。"
+        : trip.phase === "claiming"
+          ? "已尝试领银，请先在游戏内核对。"
+          : "继续时仅核对本趟进度，不会重复派出。") +
+      "</div>"
+    : pending?.current?.name === "运镖" && !discard
+      ? '<div class="notice">本断点没有伙伴派出记录。若已另行完成，请放弃断点，避免再次接镖。</div>'
+      : "";
   const records = Object.values(state.checkpoints[p().id]?.review || {}).flat();
-  if (!records.length) return "";
+  if (!records.length) return note;
   return (
+    note +
     '<div class="notice"><strong>请在游戏内核对以下操作</strong><br>' +
     (discard
       ? "放弃断点会清除这些记录，重新执行时可能重复扣款或领取。"
@@ -1260,7 +1533,22 @@ function picture(area) {
 }
 async function change(e) {
   const el = e.target,
-    { toggle, prop, point, qty } = el.dataset;
+    { toggle, prop, point, qty, bulk } = el.dataset;
+  if (el.id === "memberAll") {
+    for (const member of editing.members) member.chosen = el.checked;
+    renderMembers();
+    return;
+  }
+  if (el.id === "pickAll" || el.dataset.section != null) {
+    const ids = el.id === "pickAll" ? editing.matches : editing.sections[Number(el.dataset.section)];
+    const selected = editing.t.selected;
+    for (const i of ids) {
+      if (el.checked) selected[i] ??= 1;
+      else delete selected[i];
+    }
+    points();
+    return;
+  }
   if (el.dataset.member != null) {
     editing.members[Number(el.dataset.member)].chosen = el.checked;
     renderMembers();
@@ -1273,7 +1561,7 @@ async function change(e) {
     if (point != null && n) n.disabled = !el.checked;
     if (point != null && !el.checked) delete t.selected[i];
     else {
-      if (n && !n.checkValidity()) {
+      if (n && (!n.checkValidity() || !Number.isInteger(Number(n.value)) || Number(n.value) < 1)) {
         n.value = 1;
       }
       t.selected[i] = n ? Number(n.value) : 1;
@@ -1295,6 +1583,9 @@ async function change(e) {
     if (p().port !== Number(el.value)) p().roleInfo = null;
     p().port = Number(el.value);
     frame = locationInfo = null;
+  } else if (bulk) {
+    for (const t of p().queue) if (bulk === "all" || !!t.loop === (bulk === "loop")) t.enabled = el.checked;
+    status = {};
   } else if (toggle != null) {
     const t = p().queue[toggle];
     if (el.checked && def(t.name).points.length && !Object.keys(t.selected || {}).length) {
@@ -1321,7 +1612,7 @@ async function change(e) {
       el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
   } else return;
   if (
-    (el.id === "port" || toggle != null || (prop && prop !== "at" && prop !== "scheduled")) &&
+    (el.id === "port" || toggle != null || bulk || (prop && prop !== "at" && prop !== "scheduled")) &&
     p().scheduled
   ) {
     p().scheduled = false;
@@ -1329,7 +1620,15 @@ async function change(e) {
     if (view === "tune") settings();
   }
   await save();
-  if (prop || el.id === "port") {
+  if (toggle != null || bulk) {
+    // Keep the scroll container mounted. Replacing the whole home page
+    // loses the position and breaks rapid consecutive selections.
+    header();
+    queue();
+    $(bulk ? '[data-bulk="' + bulk + '"]' : '[data-toggle="' + toggle + '"]')?.focus?.({
+      preventScroll: true,
+    });
+  } else if (prop || el.id === "port") {
     header();
     if (view === "tune" && ["role", "channel", "port"].includes(prop || el.id)) {
       const row = $(".settings .roleReadout");
@@ -1476,6 +1775,24 @@ async function action(cmd) {
   }
   if (k === "edit") return edit(def(q[i].name), i);
   if (k === "add") return edit(tasks[i]);
+  if (k === "escort" && editing?.d.name === "运镖") {
+    if (s === "partner") editing.t.escortMode = "partner";
+    else delete editing.t.escortMode;
+    $("#escortMode").innerHTML = escortOptions(editing.t);
+    $('#escortMode [aria-pressed="true"]')?.focus?.({ preventScroll: true });
+    return;
+  }
+  if (k === "pickMap") {
+    editing.place = i;
+    renderPickRows();
+    $("#points").scrollTop = 0;
+    return;
+  }
+  if (k === "pickDrop") {
+    delete editing.t.selected[i];
+    renderPickRows();
+    return;
+  }
   if (k === "mode") {
     const loop = cmd.endsWith(":loop");
     if (s === "task") {
@@ -1504,7 +1821,6 @@ async function action(cmd) {
   if (["routeUp", "routeDown", "routeDrop", "routeAll"].includes(k)) {
     const { t } = editing;
     if (k === "routeAll") {
-      if (!editing.map && !pointQuery.trim()) return;
       for (const index of editing.matches) t.selected[index] = 1;
     } else if (k === "routeDrop") delete t.selected[i];
     else {
@@ -1569,10 +1885,29 @@ async function action(cmd) {
     render();
     $("#items").scrollTop = scroll;
     notify("队列已更新");
+  } else if (view === "home" && ["commit", "up", "down", "remove"].includes(k)) {
+    header();
+    queue();
   } else render();
   if (invalidated) notify("队列或设备已更改，请重新启用每日计划");
 }
 function event(e) {
+  if (e.type === "vitals") {
+    updateVitals(e);
+    return;
+  }
+  if (e.type === "escort") {
+    escort = e.info;
+    status.运镖 = {
+      state: "current",
+      text:
+        escort.name +
+        " · " +
+        (escort.phase === "running"
+          ? "预计 " + clockText(escort.until) + " 送达"
+          : escortText().split(" · ").at(-1)),
+    };
+  }
   if (e.type === "record") {
     state.history.unshift(e.item);
     state.history.length = Math.min(250, state.history.length);
@@ -1580,6 +1915,7 @@ function event(e) {
     return;
   }
   if (e.type === "frame") {
+    if (e.idle) locationInfo = null;
     frame = e;
     device();
     return;
@@ -1590,6 +1926,7 @@ function event(e) {
     return;
   }
   if (e.type === "start") {
+    escort = null;
     discovery++;
     hide();
     scanText = e.scan ? "正在连接 MuMu" : "";
@@ -1643,6 +1980,7 @@ function event(e) {
     }
   }
   if (e.type === "progress") {
+    escort = state.checkpoints[p().id]?.escort && e.name === "运镖" ? state.checkpoints[p().id].escort : null;
     waiting = "";
     activeName = e.name;
     status[e.name] = {
@@ -1652,10 +1990,12 @@ function event(e) {
   }
   if (e.type === "pause") paused = e.on;
   if (e.type === "result") {
+    escort = null;
     activeName = null;
     status[e.name] = { state: e.status, text: "完成 " + e.complete + " · 跳过 " + e.skipped };
   }
   if (["end", "stopped", "failure"].includes(e.type)) {
+    escort = null;
     if (modal.open) hide();
     const origin = scanOrigin;
     scanOrigin = scanText = "";

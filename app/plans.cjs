@@ -14,6 +14,7 @@ const familyOf = new Map(
   Object.entries(families).flatMap(([family, names]) => names.map((name) => [name, family])),
 );
 const descriptions = {
+  运镖: "洛阳扬威镖局押镖。可亲自运镖，或派空闲的 90 级伙伴运镖并等待领银。",
   采集: "按所选顺序步行到各资源点，逐点采集药材、纤维、矿石和木材。",
   收取资源: "使用已放置的傀儡收取资源，默认关闭。领取前后需手动确认。",
   购物: "在任务设置中选择商店、商品和数量，每笔购买前手动确认。",
@@ -208,6 +209,8 @@ function gatherRoute(actions, points, task) {
 }
 function expand(v, def, task) {
   const name = def.name;
+  if (task.escortMode !== undefined && (name !== "运镖" || !["partner", "self"].includes(task.escortMode)))
+    throw Error("运镖方式无效");
   if (def.reason) throw Error(name + " · " + def.reason);
   if (task.loop != null && typeof task.loop !== "boolean") throw Error("任务执行方式无效");
   if (task.loop && !def.repeatable) throw Error(name + " · 只支持执行一次");
@@ -248,6 +251,7 @@ function expand(v, def, task) {
     throw Error("请检查当前门派能否执行所选点位");
   for (const a of actions) {
     a.stage = stage;
+    if (name === "运镖") a.escortMode = task.escortMode ?? "self";
     if (task.loop && !(a.cd && v.time.formatTime(a.cd) > 0)) throw Error(name + " · 缺少有效冷却时间");
   }
   return name === "采集" ? gatherRoute(actions, def.points, task) : actions;

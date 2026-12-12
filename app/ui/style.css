@@ -377,6 +377,45 @@ header {
 .queue {
   padding: 0 18px;
   flex: 1;
+  overflow-anchor: none;
+}
+.queueBar {
+  gap: 10px;
+}
+.queueBar > .title {
+  margin-right: auto;
+}
+.checkAll,
+.familyBar,
+.pickTop,
+.pickHead,
+.pickRow,
+.pickGroup,
+.picked,
+.pickRow label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.checkAll {
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--green);
+}
+.phase .checkAll {
+  font-size: 12px;
+  padding-left: 7px;
+}
+.phase .checkAll input {
+  width: 14px;
+  height: 14px;
+}
+.familyBar,
+.pickTop {
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 14px;
 }
 .phase {
   display: flex;
@@ -529,6 +568,107 @@ header {
   height: 100%;
   object-fit: contain;
   cursor: zoom-in;
+}
+#vitals {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 0.65fr;
+  gap: 9px 0;
+  padding: 13px 0 10px;
+  margin: 0 17px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+#vitals > div {
+  display: grid;
+  gap: 4px;
+  justify-content: center;
+}
+#vitals > div:first-child {
+  justify-content: start;
+}
+#vitals > div:nth-child(3) {
+  justify-content: end;
+}
+#vitals > div + div {
+  border-left: 1px solid var(--line);
+}
+#vitals small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+#vitals .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--green);
+}
+#vitals > div:nth-child(2) .icon {
+  color: #69849b;
+}
+#vitals > div:nth-child(3) .icon {
+  color: #bd852c;
+}
+#vitals strong {
+  white-space: nowrap;
+  font-size: 16px;
+}
+#vitals strong span {
+  color: #63796f;
+  font-size: 13px;
+  font-weight: 400;
+}
+#vitals .recovery {
+  grid-column: 1/-1;
+  justify-content: space-between;
+}
+#recoveryText {
+  color: var(--green);
+}
+.escortChoices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 20px 0 12px;
+}
+.escortChoices button {
+  display: grid;
+  justify-content: start;
+  position: relative;
+  text-align: left;
+  padding: 15px 16px;
+  gap: 5px;
+}
+.escortChoices button span {
+  font-size: 15px;
+  font-weight: 600;
+}
+.escortChoices button[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--green);
+  border-color: var(--green);
+}
+.escortChoices button:after {
+  content: "";
+  position: absolute;
+  right: 14px;
+  top: 17px;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #adbbb4;
+  border-radius: 50%;
+  background: white;
+}
+.escortChoices button[aria-pressed="true"]:after {
+  background: var(--green);
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 3px white;
+}
+.escortHint {
+  min-height: 3.6em;
+  margin: 0;
+  line-height: 1.8;
+  color: var(--muted);
 }
 .device .bar:last-child {
   padding-top: 12px;
@@ -1047,6 +1187,170 @@ dialog input[type="search"] {
 }
 dialog.wide {
   width: 760px;
+}
+dialog.pickModal[open] {
+  width: min(988px, 94vw);
+  height: min(678px, 91vh);
+  padding: 21px 23px;
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+}
+.pickModal > .bar {
+  margin-bottom: 12px;
+}
+.pickModal > .field,
+.pickModal > .modeRow {
+  padding: 7px 9px;
+  min-height: 44px;
+  margin-bottom: 9px;
+}
+.pickTop > input {
+  max-width: 45%;
+  height: 36px;
+}
+.pickTop > small {
+  text-align: right;
+}
+.pickGrid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(142px, 0.82fr) minmax(348px, 2.2fr) minmax(212px, 1.24fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+}
+.pickGrid section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.pickGrid .scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.pickHead {
+  min-height: 43px;
+  padding: 0 13px;
+  font-weight: 600;
+  color: var(--green);
+  background: #f0f5f1;
+  border-bottom: 1px solid var(--line);
+}
+.pickHead .link {
+  margin-left: auto;
+  padding: 5px 0;
+  font-size: 12px;
+}
+.pickHead .priceHeading {
+  margin-left: auto;
+}
+.pickHead .qtyHeading {
+  width: 70px;
+  text-align: center;
+}
+#pickMaps {
+  padding: 6px;
+}
+#pickMaps button {
+  width: 100%;
+  justify-content: space-between;
+  padding: 10px 8px;
+  border: 0;
+  font-size: 13px;
+  gap: 5px;
+}
+#pickMaps button.chosen {
+  background: var(--soft);
+  color: var(--green);
+  font-weight: 600;
+}
+#pickMaps small b {
+  color: var(--green);
+}
+.pickGroup {
+  padding: 8px 13px;
+  background: #f7f8f5;
+  color: #546c60;
+  font-size: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+.pickGroup small {
+  margin-left: auto;
+}
+.pickGroup input {
+  width: 15px;
+  height: 15px;
+  margin: 0 1px;
+}
+.pickRow {
+  padding: 0 11px 0 13px;
+  border-bottom: 1px solid #eff1ee;
+  min-height: 43px;
+}
+.pickRow label {
+  flex: 1;
+  align-self: stretch;
+  font-size: 13px;
+}
+.pickRow:hover {
+  background: #f6f8f5;
+}
+.pickRow:has(:checked) {
+  background: #eef6f0;
+  color: var(--green);
+}
+.pickRow small {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pickRow input[type="number"] {
+  width: 64px;
+  padding: 5px 7px;
+  font-size: 13px;
+}
+.picked {
+  padding: 10px 8px 10px 13px;
+  border-bottom: 1px solid #eff1ee;
+}
+.picked .details strong {
+  font-size: 13px;
+}
+.picked .plain:hover {
+  color: var(--red);
+}
+.pickModal #pointSummary {
+  position: absolute;
+  bottom: 30px;
+  left: 24px;
+  color: var(--green);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pickModal .buttons {
+  margin-top: 15px;
+}
+@media (max-width: 1140px) {
+  .queueBar {
+    gap: 5px;
+  }
+  .queueBar .title {
+    gap: 4px;
+  }
+  .queueBar .link {
+    padding-inline: 4px;
+  }
+  .queueBar #phaseJump .icon {
+    display: none;
+  }
 }
 dialog.routeModal[open] {
   display: flex;

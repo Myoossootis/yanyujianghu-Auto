@@ -17,6 +17,20 @@ function guardShop(code) {
   if (parts.length !== 2) throw Error("无法定位购物确认步骤，已停止加载");
   return parts.join("await window.checkPurchase(this,n,t,i,k,r);" + tap);
 }
+function guardEscort(code) {
+  // The newer client asks who will escort between picking the grade and
+  // reading the destination. Only a verified partner payout ends the action here.
+  const pick =
+    'await v6.api.clickButtonAndCheckAsync(n,i,"低、中、高级镖"),await v6.popup.clickDialogForFastAsync(n,v6.cd300),v6.zdjl.sleep(n,v6.cd600),';
+  const route = "if(u=await this.getMissionAsync(n),u)break;v6.maps.supportJumpImprove(!1);";
+  const head = "for(i=v6.base.clone(e),i.y-=对话框.按钮.height,";
+  for (const part of [head, pick, route])
+    if (code.split(part).length !== 2) throw Error("无法定位运镖步骤，已停止加载");
+  return code
+    .replace(head, head.slice(4))
+    .replace(pick, pick.slice(0, -1) + ";if(await window.chooseEscort(n))return true;for(")
+    .replace(route, route.replace("break;", "break;if(u===true)return true;"));
+}
 function load(host = {}, log = () => {}) {
   if (!fs.existsSync(sourcePath)) throw Error("请先导入本地 shute 第六版源码");
   const bytes = fs.readFileSync(sourcePath);
@@ -42,7 +56,7 @@ function load(host = {}, log = () => {}) {
   for (let i = 5; i <= 53; i++) {
     if ([10, 38, 39, 40, 41, 42].includes(i)) continue;
     const step = JSON.parse(rows[i]);
-    const code = i === 32 ? guardShop(step.jsCode) : step.jsCode;
+    const code = i === 32 ? guardEscort(guardShop(step.jsCode)) : step.jsCode;
     vm.runInContext(code, context, { filename: "shute-" + i + ".js", timeout: 4000 });
   }
   return context;

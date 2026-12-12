@@ -350,6 +350,40 @@ async function viewModel(tasks = [], queue) {
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };
 }
 
+test("recovery starts only below the cap, uses 4 minutes per point and does not reset on polling", async () => {
+  const { ui, node } = await viewModel([], []);
+  const at = Date.now();
+  const sample = (current, time = at, id = 1) =>
+    ui.event({
+      type: "vitals",
+      id,
+      role: "默认角色",
+      channel: "TapTap",
+      port: 16384,
+      at: time,
+      values: { energy: { current, max: 280 }, silver: "8文", ingots: 0 },
+    });
+  const recovery = (now) => ui.recovery(vm.runInContext("vitals.values.energy", ui), now);
+  sample(1679);
+  assert.equal(recovery(at), "体力已满");
+  sample(280);
+  assert.equal(recovery(at), "体力已满");
+  sample(263);
+  assert.match(recovery(at), /1 小时 8 分钟回满/);
+  sample(263, at + 60000);
+  assert.match(recovery(at + 60000), /1 小时 7 分钟回满/);
+  sample(0, at);
+  assert.match(recovery(at), /18 小时 40 分钟回满/);
+  sample(279, at);
+  assert.match(recovery(at), /0 小时 4 分钟回满/);
+  assert.match(recovery(at + 239999), /0 小时 1 分钟回满/);
+  assert.equal(recovery(at + 240000), "预计已回满");
+  sample(2, at, 2);
+  assert.match(node("#vitals").innerHTML, /279/);
+  await ui.change({ target: { id: "profile", value: "2", dataset: {} } });
+  assert.doesNotMatch(node("#vitals").innerHTML, /279|8文/);
+});
+
 test("a regular task can opt into cooldown repetition and switch back without changing the old key", async () => {
   const { ui, node, saved } = await viewModel(
     [{ name: "喝茶", options: [], points: [], cd: "20分钟", repeatable: true }],

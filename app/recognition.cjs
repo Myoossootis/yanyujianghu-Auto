@@ -210,4 +210,4 @@ async function recognizeRole(c, h, progress) {
     if (!(await frame(h, () => main(c, h)))) throw Error("角色识别后未能回到主界面，请检查模拟器");
   }
 }
-module.exports = { recognizeRole, nameCenters, readGuild, readPage, scanJumps, addRows };
+module.exports = { recognizeRole, nameCenters, readGuild, readPage, scanJumps, addRows, frame };

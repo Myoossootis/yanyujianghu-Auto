@@ -191,6 +191,183 @@ module.exports = async function testDesktop(win) {
     await click("routeUp:29");
     await checkRoute(["甘草", "粗麻"]);
   }
+  async function checkVitals() {
+    await run(() => {
+      const { id, role, channel, port } = p();
+      const sample = { type: "vitals", id, role, port, channel, at: Date.now() };
+      event({
+        ...sample,
+        values: { energy: { current: 1080, max: 280 }, silver: "1234两567文", ingots: 183 },
+      });
+    });
+    assert.match(
+      await run(() => document.querySelector("#vitals").textContent),
+      /1080 \/ 280.*1234两567文.*183.*体力已满/,
+    );
+    if (scene === "vitals") return shot();
+    const info = await run(() => {
+      const { id, role, channel, port } = p();
+      const sample = { type: "vitals", id, role, port, channel, at: Date.now() };
+      event({ ...sample, values: { energy: { current: 263, max: 280 }, silver: "2文", ingots: 0 } });
+      event({ ...sample, port: 9999, values: { energy: { current: 280, max: 280 } } });
+      const txt = document.querySelector("#vitals").textContent;
+      const fits = [...document.querySelectorAll("#vitals,#vitals strong,#device")].every(
+        (el) => el.scrollWidth <= el.clientWidth + 1,
+      );
+      return { txt, fits };
+    });
+    assert.match(info.txt, /263 \/ 280.*2文.*元宝0.*1 小时 8 分钟回满/);
+    assert(info.fits);
+  }
+  async function checkEscort() {
+    await click("view:grid");
+    await run(() => {
+      const q = document.querySelector("#search");
+      q.value = "押镖";
+      q.dispatchEvent(new Event("input"));
+    });
+    await run(() =>
+      [...document.querySelectorAll(".card")]
+        .find((c) => c.querySelector("strong").textContent === "运镖")
+        .querySelector(".link")
+        .click(),
+    );
+    await ready('[data-do="escort:self"][aria-pressed="true"]');
+    await click("escort:partner");
+    assert.match(await run(() => document.querySelector("#escortMode").innerText), /没有出战标的 90 级/);
+    if (scene === "escort") return shot();
+    await click("commit");
+    await click("view:home");
+    assert.match(await run(() => document.querySelector("#queue").innerText), /伙伴运镖/);
+    const index = await run(() => p().queue.findIndex((t) => t.name === "运镖"));
+    await click("edit:" + index);
+    await ready('[data-do="escort:partner"][aria-pressed="true"]');
+    await click("escort:self");
+    await click("dismiss");
+    await click("start");
+    assert.match(await run(() => document.querySelector("#modal").innerText), /伙伴运镖/);
+    await click("dismiss");
+    await click("edit:" + index);
+    await click("escort:self");
+    await click("commit");
+    assert.match(await run(() => document.querySelector("#queue").innerText), /亲自运镖/);
+  }
+  async function checkShop() {
+    await click("view:grid");
+    await run(() =>
+      [...document.querySelectorAll(".card")]
+        .find((c) => c.querySelector("strong").textContent === "购物")
+        .querySelector(".link")
+        .click(),
+    );
+    await ready("#pickAll");
+    assert.equal(await run(() => document.querySelectorAll("#points [data-point]").length), 313);
+    await run(() =>
+      [...document.querySelectorAll("#pickMaps button")]
+        .find((el) => el.innerText.startsWith("杭州"))
+        .click(),
+    );
+    await run(() => document.querySelector("#points [data-section]").click());
+    assert(await run(() => document.querySelector("#pickAll").indeterminate));
+    const n = await run(() => document.querySelectorAll(".picked").length);
+    assert(n > 0);
+    assert(
+      await run(() =>
+        [".pickGrid", "#pickList", "#pickMaps", "#points"].every((s) => {
+          const el = document.querySelector(s);
+          return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1;
+        }),
+      ),
+    );
+    if (scene === "shop") return shot();
+    await run(() => {
+      const qty = document.querySelector("#points [data-qty]:enabled");
+      qty.value = "2";
+      qty.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    assert.match(await run(() => document.querySelector(".picked").innerText), /止血散 × 2/);
+    await run(() => {
+      const el = document.querySelector("#pointSearch");
+      el.value = "西湖龙井";
+      el.dispatchEvent(new Event("input"));
+    });
+    assert(await run(() => document.querySelectorAll("#points [data-point]").length > 0));
+    await run(() => {
+      const el = document.querySelector("#pickAll");
+      if (el.checked) el.click();
+      el.click();
+    });
+    assert(await run(() => document.querySelector("#pickAll").checked));
+    assert.match(
+      await run(() => document.querySelector("#pickMaps .chosen small").innerText),
+      /^1\s*\/\s*1$/,
+    );
+    await run(() => {
+      const el = document.querySelector("#pointSearch");
+      el.value = "";
+      el.dispatchEvent(new Event("input"));
+    });
+    assert((await run(() => document.querySelectorAll(".picked").length)) >= n);
+    const scrolled = await run(() => {
+      const rows = document.querySelector("#points");
+      rows.scrollTop = 450;
+      return rows.scrollTop;
+    });
+    await run(() => document.querySelector("#pickAll").click());
+    assert(await run(() => document.querySelector("#pickAll").checked));
+    assert.equal(await run(() => document.querySelector("#points").scrollTop), scrolled);
+    assert.equal(await run(() => document.querySelector("#points [data-qty]").value), "2");
+    await run(() => document.querySelector(".picked button").click());
+    assert(await run(() => document.querySelector("#pickAll").indeterminate));
+    await click("reset");
+    assert.equal(await run(() => document.querySelectorAll(".picked").length), 0);
+    await click("dismiss");
+    await click("view:home");
+  }
+  async function checkQueueScroll() {
+    await run(async () => {
+      const info = await window.desk.request("init");
+      const { profiles, active } = info.state;
+      const current = profiles.find((x) => x.id === active);
+      current.scheduled = false;
+      current.queue = info.tasks
+        .filter((x) => !x.reason && !x.family && !x.points.length)
+        .slice(0, 20)
+        .map((x) => ({ name: x.name, enabled: false, loop: !!x.repeatable }));
+      await window.desk.request("save", { profiles, active });
+      take(await window.desk.request("init"));
+    });
+    await ready("#queueAll");
+    const before = await run(() => {
+      const q = document.querySelector("#queue");
+      q.scrollTop = q.scrollHeight - 12;
+      return q.scrollTop;
+    });
+    assert(before > 0);
+    for (let i = 0; i < 2; i++) {
+      await run(() => [...document.querySelectorAll("#queue [data-toggle]")].at(-2).click());
+      await wait(120);
+      assert.equal(await run(() => document.querySelector("#queue").scrollTop), before);
+      assert.equal(await run(() => document.querySelector("#queueAll").indeterminate), i === 0);
+    }
+    await run(() => document.querySelector("#queueAll").click());
+    await wait(150);
+    assert(await run(() => [...document.querySelectorAll("#queue [data-toggle]")].every((el) => el.checked)));
+    assert.equal(await run(() => document.querySelector("#queue").scrollTop), before);
+    await run(() => document.querySelector("#queueAll").click());
+    await wait(150);
+    assert(
+      await run(() => [...document.querySelectorAll("#queue [data-toggle]")].every((el) => !el.checked)),
+    );
+    await run(() => document.querySelector('[data-bulk="loop"]').click());
+    await wait(120);
+    assert(await run(() => p().queue.some((t) => t.loop) && p().queue.every((t) => t.enabled === t.loop)));
+    assert(await run(() => document.querySelector("#queueAll").indeterminate));
+    await run(() => document.querySelector('[data-bulk="once"]').click());
+    await wait(120);
+    assert(await run(() => document.querySelector("#queueAll").checked));
+    assert.equal(await run(() => document.querySelector("#queue").scrollTop), before);
+  }
   async function shot() {
     if (scene === "smoke" && process.env.YANYU_CAPTURE !== "1") return;
     await run(async () => {
@@ -250,6 +427,9 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   if (scene === "home") return shot();
+  if (scene === "vitals") return checkVitals();
+  if (scene === "escort") return checkEscort();
+  if (scene === "shop") return checkShop();
   if (scene === "basics" || scene === "recognized") {
     await click("basics");
     await ready('[data-basic="ticket"]');
@@ -455,5 +635,9 @@ module.exports = async function testDesktop(win) {
   });
   await checkLibrary();
   assert.match(await run(() => window.desk.request("run", "inspect").catch((e) => e.message)), /离线检查/);
+  await checkShop();
+  await checkVitals();
+  await checkEscort();
+  await checkQueueScroll();
   console.log("PASS desktop");
 };

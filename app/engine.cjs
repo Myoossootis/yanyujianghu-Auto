@@ -2,6 +2,7 @@ const { setup, prepare, applyRole, syncJumpRouting } = require("./plans.cjs");
 const { recognizeRole } = require("./recognition.cjs");
 const { cycleSlots, runCycles, isSkipped } = require("./cycles.cjs");
 const { gatherNode } = require("./gather.cjs");
+const { escortStep } = require("./escort.cjs");
 function crop(frame, box) {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
   if (
@@ -448,6 +449,10 @@ async function perform(c, host, a, io) {
     await world(c, host, a);
     return "已确认返回主界面";
   }
+  if (a.name === "运镖" && io.profile.pendingEscort) {
+    await escortStep(c, host, io, a);
+    return "已核对伙伴运镖进度";
+  }
   v.action.manager.actions = [a];
   v.action.manager.next();
   v.action.manager.activeAction = a;
@@ -465,7 +470,8 @@ async function perform(c, host, a, io) {
   try {
     if ((await exec.beginAsync(host)) === false) throw Error("未满足执行条件");
     host.assertHealthy();
-    skipped = await executePoint(c, exec, host, io);
+    const execute = () => executePoint(c, exec, host, io);
+    skipped = a.name === "运镖" ? await escortStep(c, host, io, a, execute) : await execute();
   } catch (error) {
     if (!(error instanceof v.error.ActionCompleted)) throw error;
     skipped = error;

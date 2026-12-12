@@ -138,6 +138,33 @@ class Session {
         this.deferred[params.id] = params.next;
         this.active = null;
         result = true;
+      } else if (method === "escort") {
+        if (
+          this.active !== "运镖" ||
+          !this.profile.queue.some(
+            (t) => t.name === "运镖" && t.escortMode === "partner" && t.enabled !== false,
+          )
+        )
+          throw Error("当前任务不允许派出伙伴");
+        if (this.paused || this.frameEpoch !== this.pauseEpoch) throw Error("运镖画面已过期，未继续操作");
+        const previous = this.profile.pendingEscort;
+        const transitions = {
+          start: ["confirming"],
+          confirming: ["running", "claiming"],
+          running: ["running", "claiming"],
+          claiming: ["done"],
+        };
+        if (
+          !transitions[previous?.phase ?? "start"]?.includes(params.phase) ||
+          !params.name ||
+          (previous && params.name !== previous.name) ||
+          !Number.isSafeInteger(params.until)
+        )
+          throw Error("运镖状态不符，已阻止重复操作");
+        if (this.emit({ type: "escort", info: params }) !== true) throw Error("保存运镖断点失败");
+        this.profile.pendingEscort = params;
+        this.waiting = params.phase === "running";
+        result = true;
       } else if (method === "protect") {
         const { point, checkpoint, label } = params;
         if (
@@ -202,6 +229,7 @@ class Session {
   }
   async skip() {
     if (!this.active || this.ended || this.question || this.skipping) return;
+    if (this.active === "运镖" && this.profile.pendingEscort) return;
     this.skipping = true;
     const name = this.active;
     const old = this.worker;

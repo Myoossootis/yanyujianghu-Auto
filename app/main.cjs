@@ -2,7 +2,8 @@ const { app, BrowserWindow, ipcMain, nativeImage, dialog, Menu } = require("elec
 const fs = require("node:fs"),
   path = require("node:path");
 const { Session } = require("./session.cjs");
-const { discover } = require("./adb.cjs");
+const { discover, Device } = require("./adb.cjs");
+const { createReader } = require("./vitals.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
 const { verify, sourcePath } = require("./shute.cjs");
 const {
@@ -66,7 +67,56 @@ function config() {
     return { state, tasks: [], guilds: [], jumps: [], problem: e.message };
   }
 }
-function preview({ data, width, height }, area) {
+let readVitals,
+  lastVitals = 0,
+  polling;
+function showVitals(screen, p) {
+  try {
+    readVitals ??= createReader();
+    const values = readVitals(screen, p);
+    if (!values || (!values.energy && !(values.silver && values.ingots != null))) return;
+    lastVitals = Date.now();
+    emit({
+      type: "vitals",
+      id: p.id,
+      port: p.port,
+      role: p.role,
+      channel: p.channel,
+      at: lastVitals,
+      values,
+    });
+    return true;
+  } catch {
+    // A hidden HUD must not block an action or alter its OCR thresholds.
+  }
+}
+async function pollVitals() {
+  if (
+    offline ||
+    session ||
+    polling ||
+    !win?.isVisible() ||
+    win.isMinimized() ||
+    Date.now() - lastVitals < 60000
+  )
+    return;
+  const p = profile();
+  lastVitals = Date.now();
+  const device = (polling = new Device(p.port, undefined, undefined, p.channel));
+  try {
+    await device.check();
+    if (session || p !== profile()) return;
+    const shot = await device.frame();
+    if (!session && p === profile() && showVitals(shot, p)) preview(shot, undefined, true);
+  } catch {
+    // MuMu may be closed or showing another app. Leave the dated sample in place.
+  } finally {
+    device.close();
+    polling = null;
+  }
+}
+function preview({ data, width, height }, area, idle = false) {
+  if (!idle) showVitals({ data, width, height }, profile());
   const pic = nativeImage.createFromBitmap(Buffer.from(data.buffer, data.byteOffset, data.byteLength), {
     width,
     height,
@@ -77,7 +127,7 @@ function preview({ data, width, height }, area) {
       .resize({ width: Math.min(width, 860) })
       .toJPEG(84)
       .toString("base64");
-  emit({ type: "frame", width, height, url, area });
+  emit({ type: "frame", width, height, url, area, idle });
 }
 function start(mode) {
   const mockRole = offline && !liveCheck && mode === "recognize";
@@ -101,6 +151,9 @@ function start(mode) {
   const cooldowns = standalone ? {} : (state.cooldowns[role] ||= {});
   const began = Date.now();
   let trip = !standalone && mode !== "inspect" && state.checkpoints[p.id];
+  // Only a saved run can supply the escort cursor. Never read it from the editor.
+  delete p.pendingEscort;
+  if (mode === "resume" && trip?.escort) p.pendingEscort = trip.escort;
   if (trip && mode !== "resume") trip.startedAt = began;
   let progressed = false;
   function event(e) {
@@ -158,9 +211,19 @@ function start(mode) {
       case "log":
         log(e.text);
         return;
+      case "escort": {
+        if (!trip || trip.current?.name !== "运镖") throw Error("当前运镖断点已失效");
+        const next = { ...state, checkpoints: { ...state.checkpoints, [p.id]: { ...trip, escort: e.info } } };
+        if (!offline) save(data, next);
+        state = next;
+        trip = state.checkpoints[p.id];
+        emit(e);
+        return true;
+      }
       case "checkpoint": {
         if (mode === "inspect") return;
         const pending = state.checkpoints[p.id];
+        if (e.name === "运镖" && !e.point) delete pending.escort;
         pending.points.push(e.checkpoint);
         if (e.point) {
           pending.review ??= {};
@@ -283,7 +346,9 @@ async function handle(method, arg) {
   if (method === "save") {
     const next = nextSettings(state, arg);
     if (!offline) save(data, next);
+    const before = profile();
     state = next;
+    if (before.id !== state.active || cooldownKey(before) !== cooldownKey(profile())) lastVitals = 0;
     return;
   }
   if (
@@ -366,10 +431,14 @@ app.whenReady().then(() => {
   });
   win.on("close", () => {
     clearInterval(clock);
+    polling?.close();
     session?.finish("stopped");
   });
   win.once("ready-to-show", () => {
-    if (!offline) win.show();
+    if (!offline) {
+      win.show();
+      void pollVitals();
+    }
   });
   const loaded = win.loadFile(path.join(__dirname, "ui/index.html"));
   if (offline)
@@ -383,7 +452,10 @@ app.whenReady().then(() => {
   if (!offline)
     clock = setInterval(() => {
       const now = new Date();
-      if (!due(state, now)) return;
+      if (!due(state, now)) {
+        void pollVitals();
+        return;
+      }
       state.last[state.active] = dayKey(now);
       try {
         if (session || state.checkpoints[state.active])
