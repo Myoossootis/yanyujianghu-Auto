@@ -1,6 +1,6 @@
 const { parentPort, workerData, receiveMessageOnPort } = require("node:worker_threads");
 const { run } = require("./engine.cjs");
-const { profile, resume, cooldowns, shared } = workerData;
+const { profile, resume, cooldowns, shared, scan, deferred } = workerData;
 const flags = new Int32Array(shared);
 const emit = (event) => parentPort.postMessage(event);
 function checkpoint() {
@@ -28,7 +28,17 @@ function call(method, params) {
   if (message.error) throw Error(message.error);
   return message.result;
 }
-run({ profile, resume, cooldowns, call, sleep, emit, log: (text) => emit({ type: "log", text }) }).then(
+run({
+  profile,
+  resume,
+  cooldowns,
+  deferred,
+  call,
+  sleep,
+  emit,
+  scan,
+  log: (text) => emit({ type: "log", text }),
+}).then(
   () => emit({ type: "end" }),
   (err) => emit({ type: "failure", text: err.message || String(err) }),
 );

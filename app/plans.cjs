@@ -1,12 +1,63 @@
 const { load } = require("./shute.cjs");
 const { gamePackage } = require("./adb.cjs");
 const special = ["定位检查", "世界地图巡检"];
+// Only fold the display. Keep the original task names and point IDs on disk,
+// so an existing checkpoint and its cooldowns still refer to the same place.
+const families = {
+  果蔬采摘: ["华山苹果", "长白山苹果", "泰安镇山楂", "明月山香蕉", "明月山莲藕"],
+  鲜花采摘: ["明月山杜鹃花", "明月山玉兰花", "明月山牡丹花", "明月山紫丁香"],
+  野外药草: ["敦煌龙骨草", "昆仑山藏红花", "大雪山红景天"],
+  毒虫采集: ["红绒蚁", "绿蝎子"],
+  刷熊: ["成都熊", "长白山熊", "天山熊"],
+};
+const familyOf = new Map(
+  Object.entries(families).flatMap(([family, names]) => names.map((name) => [name, family])),
+);
 const descriptions = {
   采集: "按所选顺序步行到各资源点，逐点采集药材、纤维、矿石和木材。",
   收取资源: "使用已放置的傀儡收取资源，默认关闭。领取前后需手动确认。",
   购物: "在任务设置中选择商店、商品和数量，每笔购买前手动确认。",
   宰杀: "在任务设置中选择猪、牛、羊的点位，优先使用“庖丁解牛”。",
 };
+function syncJumpRouting(v) {
+  // Mirror shute's ActionManager: a previous action may have temporarily
+  // disabled jump paths for an escort or after a failed jump.
+  v.maps.supportJumpImprove(
+    v.data.setting.isEnabledJump && v.data.setting.isEnabledAdvanceJump && v.data.runtime.isEnabledJump,
+  );
+}
+function applyRole(c, host, profile) {
+  const v = c.v6;
+  const { guild, jump, standby } = profile.roleInfo || {};
+  const enabled = profile.useJump !== false && !!jump;
+  v.role.guild = guild || "无";
+  v.data.setting.setEnabledJump(host, enabled);
+  v.data.setting.setIsEnabledAdvanceJump(host, enabled);
+  v.data.setting.setIsEnabledSwiftJump(host, false);
+  v.data.runtime.isEnabledJump = enabled;
+  syncJumpRouting(v);
+  if (!enabled) return;
+  const j = v.role.jump;
+  const names = [jump, ...(standby ? [standby] : [])];
+  if (
+    standby === jump ||
+    names.some((name) => name === "无法识别" || !Object.hasOwn(v.jump.jumpInfoDic, name))
+  )
+    throw Error("轻功信息无效，请重新识别角色");
+  // In shute's normal movement mode these two equipped skills are the only
+  // candidates. Other learned skills must never be equipped during a scan.
+  j.jumpNames = names;
+  j.selected = jump;
+  j.standby = standby || "";
+  j.cur = jump;
+  for (const m of Object.values(v.maps.mapData))
+    if (m.arr && m.jump) v.jump.formatMapJumpConfigs(m.jump, j.getJumpInfo());
+  // updateJumpLandform resets the crossed tile, but previously cached
+  // neighbours can still omit it, including those of an alias map.
+  for (const m of Object.values(v.maps.mapData)) {
+    if (m.surrounds) for (const key of Object.keys(m.surrounds)) delete m.surrounds[key];
+  }
+}
 function setup(host, profile = {}, log) {
   const c = load(host, log),
     { v6: v } = c;
@@ -14,14 +65,11 @@ function setup(host, profile = {}, log) {
   v.data.setting.setLogOuputFile(host, false);
   v.console.writeLog = () => {};
   v.data.setting.set(host, "isSmallViewMode", !!profile.small);
-  v.data.setting.set(host, "isEnabledAdvanceJump", false);
-  v.data.setting.setEnabledJump(host, !!profile.jump);
   v.data.setting.set(host, "minToastTime", 0);
   v.data.runtime.startupTime = Date.now();
   v.data.runtime.clientType = "android";
   v.data.runtime.isSimulator = true;
   v.role.load(host);
-  v.role.guild = profile.guild || "无";
   Object.assign(v.role.ext, {
     isUseTicket: !!profile.ticket,
     isUseCarter: !!profile.carter,
@@ -33,16 +81,7 @@ function setup(host, profile = {}, log) {
     isChangyuSave: false,
   });
   v.data.runtime.initRole(v.role);
-  v.data.runtime.isEnabledJump = !!profile.jump;
-  if (profile.jump) {
-    if (!v.jump.jumpInfoDic[profile.jump]) throw Error("请重新选择已激发轻功");
-    const j = v.role.jump;
-    j.jumpNames = [profile.jump];
-    j.selected = profile.jump;
-    j.cur = profile.jump;
-    for (const m of Object.values(v.maps.mapData))
-      if (m.arr && m.jump) v.jump.formatMapJumpConfigs(m.jump, j.getJumpInfo());
-  }
+  applyRole(c, host, profile);
   v.data.actionExecuteTime = new v.data.ActionExecuteTime(v.role.id);
   v.data.actionExecuteTime.load(host);
   v.data.actionCache = new v.data.ActionCache(v.role.id, 1);
@@ -100,6 +139,8 @@ function catalog(c) {
           : "";
     const entry = {
       name,
+      family: familyOf.get(name),
+      repeatable: !!(!reason && j.stages.circle && j.cd),
       group: groupOf(j),
       desc: descriptions[name] ?? j.desc,
       map: j.map || "多地",
@@ -168,6 +209,8 @@ function gatherRoute(actions, points, task) {
 function expand(v, def, task) {
   const name = def.name;
   if (def.reason) throw Error(name + " · " + def.reason);
+  if (task.loop != null && typeof task.loop !== "boolean") throw Error("任务执行方式无效");
+  if (task.loop && !def.repeatable) throw Error(name + " · 只支持执行一次");
   const value = def.options.length ? (task.value ?? def.options[0]) : true;
   if (def.options.length && !def.options.includes(value)) throw Error("无效的任务参数");
   if (special.includes(name)) return [{ name, id: name, map: "原地" }];
@@ -190,18 +233,23 @@ function expand(v, def, task) {
     }
     if (Object.keys(task.selected || {}).length === 0) throw Error(name + " · 请在任务设置中勾选明细");
   }
-  const stage = def.stages?.includes("byOrder")
-    ? "byOrder"
-    : def.stages?.includes("around")
-      ? "around"
-      : "circle";
+  const stage = task.loop
+    ? "circle"
+    : def.stages?.includes("byOrder")
+      ? "byOrder"
+      : def.stages?.includes("around")
+        ? "around"
+        : "circle";
   v.role.curProject = { id: 1, name: "行程", [stage]: { [name]: value } };
   const actions = v.action.manager._makeActions(v.role).filter((a) => !chosen.size || chosen.has(a.id));
   if (!actions.length) throw Error(name + " · 当前角色没有可执行点位");
   if (chosen.size && actions.length !== chosen.size) throw Error(name + " · 点位与门派不符，请核对角色设置");
   if (name === "宰杀" && actions.length !== Object.keys(task.selected).length)
     throw Error("请检查当前门派能否执行所选点位");
-  for (const a of actions) a.stage = stage;
+  for (const a of actions) {
+    a.stage = stage;
+    if (task.loop && !(a.cd && v.time.formatTime(a.cd) > 0)) throw Error(name + " · 缺少有效冷却时间");
+  }
   return name === "采集" ? gatherRoute(actions, def.points, task) : actions;
 }
 function prepare(c, profile) {
@@ -209,6 +257,7 @@ function prepare(c, profile) {
   const seen = new Set();
   return profile.queue
     .filter((t) => t.enabled !== false)
+    .sort((a, b) => Number(!!a.loop) - Number(!!b.loop))
     .map((task) => {
       const def = all.find((x) => x.name === task.name);
       if (!def || seen.has(task.name)) throw Error("任务名称无效或重复");
@@ -219,4 +268,4 @@ function prepare(c, profile) {
       return { task, actions };
     });
 }
-module.exports = { setup, catalog, expand, prepare };
+module.exports = { setup, catalog, expand, prepare, applyRole, syncJumpRouting };

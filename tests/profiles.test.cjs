@@ -350,11 +350,52 @@ async function viewModel(tasks = [], queue) {
   return { ui, node, saved: () => state, finish: () => finishDiscovery([{ name: "MuMu", port: 16416 }]) };
 }
 
+test("a regular task can opt into cooldown repetition and switch back without changing the old key", async () => {
+  const { ui, node, saved } = await viewModel(
+    [{ name: "喝茶", options: [], points: [], cd: "20分钟", repeatable: true }],
+    [{ name: "喝茶" }],
+  );
+  const p = saved().profiles[0];
+  beginRun(saved(), "start", p);
+  await ui.action("edit:0");
+  await ui.action("mode:task:loop");
+  await ui.action("commit");
+  assert.equal(saved().profiles[0].queue[0].loop, true);
+  assert.match(node("#queue").innerHTML, /循环任务/);
+  assert.equal(saved().profiles[0].scheduled, false);
+  assert.throws(() => beginRun(saved(), "resume", saved().profiles[0]), /配置/);
+  await ui.action("edit:0");
+  await ui.action("mode:task:once");
+  await ui.action("commit");
+  assert.deepEqual(beginRun(saved(), "resume", saved().profiles[0]), []);
+});
+test("mixed queue shows the waiting point and clears the loop on stop", async () => {
+  const tasks = ["华山苹果", "长白山苹果"].map((name) => ({
+    name,
+    options: [],
+    points: [],
+    family: "果蔬采摘",
+    repeatable: true,
+    cd: "2小时",
+  }));
+  const { ui, node } = await viewModel(tasks, [{ name: "长白山苹果", loop: true }, { name: "华山苹果" }]);
+  assert.match(node("#queue").innerHTML, /一次性任务[\s\S]*华山苹果[\s\S]*循环任务[\s\S]*长白山苹果/);
+  ui.event({ type: "start", mode: "start" });
+  ui.event({ type: "cycleStart" });
+  ui.event({ type: "cycleWait", name: "长白山苹果", point: "长白山 35 29", next: Date.now() + 7200000 });
+  assert.match(node("#summary").innerHTML, /冷却中[\s\S]*长白山苹果/);
+  assert.match(node("#queue").innerHTML, /长白山 35 29 · 下次/);
+  assert.match(node("#controls").innerHTML, /移出本次循环/);
+  ui.event({ type: "stopped", checkpoints: {} });
+  assert.doesNotMatch(node("#controls").innerHTML, /断点继续/);
+  assert.match(node("#queue").innerHTML, /已退出循环/);
+});
+
 test("home basics show the default travel policy and cannot be edited during a run", async () => {
   const { ui, node } = await viewModel();
   const home = node("#content");
   assert.match(home.innerHTML, /data-do="basics"/);
-  assert.match(home.innerHTML, /不用马车票 · 不花银两乘车 · 不使用轻功/);
+  assert.match(home.innerHTML, /不用马车票 · 不花银两乘车 · 自动识别轻功/);
   ui.event({ type: "start" });
   assert.match(home.innerHTML, /data-do="basics"[^>]*disabled/);
   await ui.action("basics");
@@ -373,8 +414,8 @@ test("home settings only modify the selected plan and retain an existing checkpo
     carter: false,
     small: false,
     key: false,
-    guild: "无",
-    jump: "不使用轻功",
+    autoRole: true,
+    useJump: true,
     scheduled: false,
     at: "08:00",
   };
@@ -423,8 +464,12 @@ test("restoring controls and saving an untouched task keeps the run resumable", 
   await change("dpi", "number", "240");
   assert.throws(resume, /配置已更改/);
   await change("dpi", "number", "0");
-  await change("jump", "select-one", "雁行功");
-  await change("jump", "select-one", "不使用轻功");
+  for (const prop of ["autoRole", "useJump"]) {
+    await change(prop, "checkbox", "on", false);
+    assert.throws(resume, /配置已更改/);
+    await change(prop, "checkbox", "on", true);
+    assert.deepEqual(resume(), []);
+  }
   await ui.action("edit:0");
   await ui.action("commit");
   assert.deepEqual(saved().profiles[0].queue[0].selected, {});

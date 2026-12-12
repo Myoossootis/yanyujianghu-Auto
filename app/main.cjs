@@ -15,6 +15,8 @@ const {
   due,
   dayKey,
   cooldownKey,
+  scanMode,
+  recordRole,
 } = require("./state.cjs");
 
 const offline = process.env.YANYU_OFFLINE === "1";
@@ -78,25 +80,81 @@ function preview({ data, width, height }, area) {
   emit({ type: "frame", width, height, url, area });
 }
 function start(mode) {
-  if (offline && mode !== (liveCheck ? "inspect" : "fixture"))
+  const mockRole = offline && !liveCheck && mode === "recognize";
+  if (offline && !mockRole && mode !== (liveCheck ? "inspect" : "fixture"))
     throw Error(liveCheck ? "窗口验证只允许定位检查" : "离线检查不会连接设备");
   if (session) throw Error("已有任务正在执行");
   const p = structuredClone(profile());
   if (mode === "inspect") p.queue = [{ name: "定位检查" }];
-  const actions = prepare(setup({ getStorage() {}, setStorage() {} }, p), p);
-  if (!actions.length) throw Error("请先勾选任务");
-  const writes = actions.some((x) => x.task.name !== "定位检查");
+  const scan = scanMode(p, mode);
+  const standalone = scan === "only";
+  if (standalone) p.queue = [];
+  const enabled = p.queue.filter((t) => t.enabled !== false);
+  if (!standalone && !enabled.length) throw Error("请先勾选任务");
+  // Defer guild-dependent expansion until the worker has identified the hero.
+  if (!scan) prepare(setup({ getStorage() {}, setStorage() {} }, p), p);
+  const writes = enabled.some((x) => x.name !== "定位检查");
   if (liveCheck && writes) throw Error("窗口验证只允许定位检查");
   if (writes && !state.accepted) throw Error("请先阅读并确认运行提示");
-  const resume = beginRun(state, mode, p);
+  const resume = standalone ? [] : beginRun(state, mode, p);
   const role = cooldownKey(p);
-  const cooldowns = (state.cooldowns[role] ||= {});
+  const cooldowns = standalone ? {} : (state.cooldowns[role] ||= {});
   const began = Date.now();
-  const trip = mode !== "inspect" && state.checkpoints[p.id];
+  let trip = !standalone && mode !== "inspect" && state.checkpoints[p.id];
   if (trip && mode !== "resume") trip.startedAt = began;
   let progressed = false;
   function event(e) {
     switch (e.type) {
+      case "scanning":
+        log(e.text);
+        break;
+      case "cycleStart": {
+        // Looping has no finite cursor. Commit the completed one-shot phase
+        // before the first repeat, while keeping all per-role cooldowns.
+        const checkpoints = { ...state.checkpoints };
+        delete checkpoints[p.id];
+        const next = { ...state, checkpoints };
+        if (!offline) save(data, next);
+        state = next;
+        trip = null;
+        progressed = true;
+        log("已进入循环阶段，按各点冷却时间执行，点击停止结束");
+        emit(e);
+        return true;
+      }
+      case "cycleResult":
+        if (e.cd) cooldowns[e.id] = e.cd;
+        log(
+          e.name +
+            (e.skipped ? " · 本次跳过 · " + e.skipped : " · 本次完成") +
+            " · 下次 " +
+            new Date(e.next).toLocaleTimeString("zh-CN", { hour12: false }),
+          e.skipped ? "warn" : "ok",
+        );
+        persist();
+        emit(e);
+        return true;
+      case "cycleWait":
+        log("等待冷却 · " + e.name + " · " + new Date(e.next).toLocaleTimeString("zh-CN", { hour12: false }));
+        break;
+      case "role": {
+        const info = e.info;
+        const updated = recordRole(state, p, scan, info);
+        if (!offline) save(data, updated);
+        state = updated;
+        if (trip) trip = state.checkpoints[p.id];
+        log(
+          "门派 " +
+            info.guild +
+            " · 激发 " +
+            (info.jump || "未激发") +
+            " · 备用 " +
+            (info.standby || "未设置"),
+          "ok",
+        );
+        emit(e);
+        return true;
+      }
       case "log":
         log(e.text);
         return;
@@ -141,14 +199,16 @@ function start(mode) {
       case "failure":
       case "stopped":
       case "end":
-        finishRun(state, mode, p, e.type, progressed);
+        if (!standalone) finishRun(state, mode, p, e.type, progressed);
         session = null;
         log(
           (e.type === "end"
-            ? "队列已结束"
+            ? standalone
+              ? "角色识别完成"
+              : "队列已结束"
             : e.type === "stopped"
               ? "已停止"
-              : (e.name || "连接检查") + " · " + e.text) +
+              : (e.name || (scan && !progressed ? "角色识别" : "连接检查")) + " · " + e.text) +
             " · " +
             Math.round((Date.now() - began) / 1000) +
             " 秒",
@@ -169,11 +229,12 @@ function start(mode) {
   try {
     persist();
   } catch (err) {
-    finishRun(state, mode, p, "failure", progressed);
+    if (!standalone) finishRun(state, mode, p, "failure", progressed);
     throw err;
   }
   let device;
-  if (offline && !liveCheck) {
+  if (mockRole) device = require("../tests/fixture.cjs").roleDevice();
+  else if (offline && !liveCheck) {
     const shot = require("../tests/fixture.cjs").synthetic(1600, 900);
     device = {
       check() {},
@@ -182,15 +243,21 @@ function start(mode) {
       },
     };
   }
-  session = new Session({ profile: p, resume, cooldowns, port: p.port, emit: event, preview, device });
-  if (offline) {
+  session = new Session({ profile: p, resume, cooldowns, port: p.port, emit: event, preview, device, scan });
+  if (offline && !mockRole) {
     session.device.input = () => {
       throw Error("窗口验证禁止输入");
     };
   }
-  emit({ type: "start", mode });
+  emit({ type: "start", mode, scan });
   log(
-    (mode === "inspect" ? "只读定位" : mode === "scheduled" ? "定时运行" : "开始运行") +
+    (standalone
+      ? "识别角色"
+      : mode === "inspect"
+        ? "只读定位"
+        : mode === "scheduled"
+          ? "定时运行"
+          : "开始运行") +
       " · " +
       p.name +
       " · " +
@@ -219,7 +286,10 @@ async function handle(method, arg) {
     state = next;
     return;
   }
-  if (method === "run" && (["inspect", "start", "resume"].includes(arg) || (offline && arg === "fixture")))
+  if (
+    method === "run" &&
+    (["inspect", "start", "resume", "recognize"].includes(arg) || (offline && arg === "fixture"))
+  )
     return start(arg);
   if (method === "discover" && !offline) return discover();
   if (method === "clear") {

@@ -19,21 +19,29 @@ module.exports = async function testDesktop(win) {
   };
   async function checkBasics() {
     await click("basics");
-    await ready('[data-basic="jump"]');
+    await ready("#modal[open] .roleReadout");
     const clean = await run(() => {
       const root = document.querySelector("#modal[open]");
       return {
         switches: [...root.querySelectorAll('[role="switch"]')].map((el) => [el.dataset.basic, el.checked]),
-        guild: root.querySelector('[data-basic="guild"]').value,
-        jump: root.querySelector('[data-basic="jump"]').value,
+        selects: root.querySelectorAll("select").length,
+        readout: [...root.querySelectorAll(".roleReadout strong")].map((el) => el.innerText),
         disabled: root.querySelector('[data-do="saveBasics"]').disabled,
         clipped: root.scrollWidth > root.clientWidth || root.getBoundingClientRect().bottom > innerHeight,
       };
     });
     assert.deepEqual(clean, {
-      switches: ["ticket", "carter", "small", "key", "scheduled"].map((k) => [k, false]),
-      guild: "无",
-      jump: "不使用轻功",
+      switches: [
+        ["useJump", true],
+        ["ticket", false],
+        ["carter", false],
+        ["autoRole", true],
+        ["small", false],
+        ["key", false],
+        ["scheduled", false],
+      ],
+      selects: 0,
+      readout: ["待识别", "待识别", "待识别"],
       disabled: true,
       clipped: false,
     });
@@ -46,9 +54,15 @@ module.exports = async function testDesktop(win) {
       });
     assert(!(await active()).carter);
     await click("basics");
+    await run(() => document.querySelector('#modal [data-do="recognize"]').click());
+    await ready('#modal[open] .roleReadout[data-identified="true"] [data-do="recognize"]');
+    assert.deepEqual(
+      await run(() => [...document.querySelectorAll("#modal .roleReadout strong")].map((el) => el.innerText)),
+      ["太乙教", "雁行功", "水上漂"],
+    );
     await run(() => {
       for (const k of ["ticket", "key", "small"]) document.querySelector('[data-basic="' + k + '"]').click();
-      for (const [k, v] of Object.entries({ jump: "雁行功", guild: "极乐谷", at: "09:17" })) {
+      for (const [k, v] of Object.entries({ at: "09:17" })) {
         const control = document.querySelector('[data-basic="' + k + '"]');
         control.value = v;
         control.dispatchEvent(new Event("input", { bubbles: true }));
@@ -58,8 +72,17 @@ module.exports = async function testDesktop(win) {
     await click("saveBasics");
     const saved = await active();
     assert.deepEqual(
-      [saved.ticket, saved.carter, saved.small, saved.key, saved.jump, saved.guild, saved.at],
-      [true, false, true, true, "雁行功", "极乐谷", "09:17"],
+      [
+        saved.ticket,
+        saved.carter,
+        saved.small,
+        saved.key,
+        saved.roleInfo.jump,
+        saved.roleInfo.standby,
+        saved.roleInfo.guild,
+        saved.at,
+      ],
+      [true, false, true, true, "雁行功", "水上漂", "太乙教", "09:17"],
     );
     assert.deepEqual(
       await run(() => [...document.querySelectorAll(".basicsBar b")].map((el) => el.textContent)),
@@ -69,7 +92,8 @@ module.exports = async function testDesktop(win) {
     assert(
       await run(
         () =>
-          document.querySelector('[data-prop="jump"]').value === "雁行功" &&
+          !document.querySelector('[data-prop="jump"],[data-prop="guild"]') &&
+          document.querySelector(".settings .roleReadout").textContent.includes("水上漂") &&
           document.querySelector('[data-prop="ticket"]').checked &&
           !document.querySelector('[data-prop="carter"]').checked,
       ),
@@ -146,6 +170,16 @@ module.exports = async function testDesktop(win) {
   }
   async function reorderRoute() {
     await checkRoute(["粗麻", "甘草"]);
+    assert.match(await run(() => document.querySelector("#matchCount").textContent), /31 种材料 · 72 个点/);
+    assert.equal(await run(() => document.querySelectorAll('#points details[data-name="甘草"]').length), 1);
+    await run(() => document.querySelector('#points details[data-name="甘草"] button').click());
+    assert.equal(
+      await run(() => document.querySelectorAll('#points details[data-name="甘草"] :checked').length),
+      6,
+    );
+    await run(() => document.querySelector('#points details[data-name="甘草"] button').click());
+    await checkRoute(["粗麻"]);
+    await run(() => document.querySelector('#points [data-point="29"]').click());
     await run(() => {
       const search = document.querySelector("#pointSearch");
       search.value = "甘草";
@@ -216,9 +250,16 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   if (scene === "home") return shot();
-  if (scene === "basics") {
+  if (scene === "basics" || scene === "recognized") {
     await click("basics");
     await ready('[data-basic="ticket"]');
+    if (scene === "recognized") {
+      await run(() => document.querySelector('#modal [data-do="recognize"]').click());
+      await ready('#modal[open] .roleReadout[data-identified="true"] [data-do="recognize"]');
+      assert.match(await run(() => document.querySelector("#modal .roleReadout").textContent), /水上漂/);
+      await wc.capturePage();
+      await wait(320);
+    }
     return shot();
   }
   if (["grid", "tune", "edit", "route", "new"].includes(scene)) {
@@ -258,8 +299,14 @@ module.exports = async function testDesktop(win) {
     return shot();
   }
   await click("view:grid");
-  assert.equal(await run(() => document.querySelectorAll(".card").length), 83);
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 71);
   await checkLibrary();
+  await click("cadence:loop");
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 26);
+  assert.equal(await run(() => document.querySelectorAll(".card .singleLabel").length), 0);
+  await click("cadence:once");
+  assert.equal(await run(() => document.querySelectorAll(".card").length), 45);
+  await click("cadence:all");
   await run(() => {
     const f = document.querySelector("#search");
     f.value = "苹果";
@@ -267,18 +314,75 @@ module.exports = async function testDesktop(win) {
   });
   assert.deepEqual(
     await run(() => [...document.querySelectorAll(".card strong")].map((el) => el.textContent).sort()),
-    ["华山苹果", "购物", "长白山苹果"].sort(),
+    ["果蔬采摘", "购物"].sort(),
   );
   await checkLibrary();
   await run(() =>
     [...document.querySelectorAll(".card")]
-      .find((el) => el.querySelector("strong").textContent === "华山苹果")
+      .find((el) => el.querySelector("strong").textContent === "果蔬采摘")
       .querySelector(".link")
       .click(),
   );
+  await ready("#memberList");
+  assert.equal(await run(() => document.querySelectorAll("#memberList .memberRow").length), 5);
+  assert(await run(() => document.querySelector('#modal [data-do="commit"]').disabled));
+  await run(() =>
+    [...document.querySelectorAll(".memberRow")]
+      .find((row) => row.innerText.includes("华山苹果"))
+      .querySelector("input")
+      .click(),
+  );
+  await run(() =>
+    [...document.querySelectorAll(".memberRow")]
+      .find((row) => row.innerText.includes("长白山苹果"))
+      .querySelector("button:last-child")
+      .click(),
+  );
+  if (scene === "family") return shot();
   await click("commit");
   await click("view:home");
-  assert.equal(await run(() => document.querySelectorAll(".queue .row").length), 4);
+  assert.equal(await run(() => document.querySelectorAll(".queue .row").length), 5);
+  assert.deepEqual(
+    await run(() => [...document.querySelectorAll(".queue .phase b")].map((el) => el.textContent)),
+    ["一次性任务", "循环任务"],
+  );
+  assert.match(await run(() => document.querySelector("#queue .row:last-child").innerText), /长白山苹果/);
+  await click("phase:loop");
+  assert(
+    await run(
+      () =>
+        document.querySelector("#queue .phase.repeat").getBoundingClientRect().bottom <=
+        document.querySelector("#queue").getBoundingClientRect().bottom + 1,
+    ),
+  );
+  if (scene === "mixed") {
+    await wait(1800);
+    return shot();
+  }
+  await click("start");
+  assert.match(
+    await run(() => document.querySelector("#modal").innerText),
+    /一次性任务[\s\S]*华山苹果[\s\S]*循环任务[\s\S]*长白山苹果[\s\S]*手动停止/,
+  );
+  await click("dismiss");
+  await click("edit:3");
+  await run(() =>
+    [...document.querySelectorAll(".memberRow")]
+      .find((row) => row.innerText.includes("长白山苹果"))
+      .querySelector("button:first-child")
+      .click(),
+  );
+  await click("commit");
+  assert.equal(await run(() => document.querySelectorAll("#queue .row").length), 4);
+  assert.equal(await run(() => document.querySelectorAll("#queue .phase").length), 1);
+  assert.equal(await run(() => document.querySelectorAll("#queue .row:last-child input").length), 1);
+  await run(() => document.querySelector("#queue .row:last-child input").click());
+  await wait(80);
+  const apples = await run(async () =>
+    (await window.desk.request("init")).state.profiles[0].queue.filter((t) => t.name.endsWith("苹果")),
+  );
+  assert.equal(apples.length, 2);
+  assert(apples.every((x) => !x.enabled && !x.loop));
   await click("edit:1");
   await reorderRoute();
   // Removing and reselecting one visible point leaves the other point intact.

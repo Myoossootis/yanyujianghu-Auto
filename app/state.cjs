@@ -31,6 +31,29 @@ function initial() {
 function dayKey(now) {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()].join("-");
 }
+function scanMode(profile, mode) {
+  if (mode === "recognize") return "only";
+  if (!["start", "resume", "scheduled"].includes(mode) || profile.autoRole === false) return "";
+  const stationary = ["定位检查", "世界地图巡检", "收取资源"];
+  return profile.queue.some((t) => t.enabled !== false && !stationary.includes(t.name)) ? "before" : "";
+}
+function recordRole(state, p, scan, info) {
+  const current = state.profiles.find((x) => x.id === state.active);
+  if (!["only", "before"].includes(scan) || current?.id !== p.id || cooldownKey(current) !== cooldownKey(p))
+    throw Error("当前方案已切换，识别结果未应用");
+  const updated = {
+    ...state,
+    profiles: state.profiles.map((x) => (x.id === p.id ? { ...x, roleInfo: info } : x)),
+  };
+  // A standalone scan can inspect another character. Only the active run
+  // can bind its checkpoint to the guild used for task expansion.
+  const trip = scan === "before" && state.checkpoints[p.id];
+  if (trip) {
+    if (trip.guild && trip.guild !== info.guild) throw Error("门派与断点记录不符，请核对当前角色");
+    updated.checkpoints = { ...state.checkpoints, [p.id]: { ...trip, guild: info.guild } };
+  }
+  return updated;
+}
 function due(state, now) {
   const p = state.profiles.find((x) => x.id === state.active);
   if (!p?.scheduled || !state.accepted || state.last[p.id] === dayKey(now)) return false;
@@ -86,6 +109,9 @@ function signature(port, p) {
     !!p.key,
     p.dpi ?? 240,
     ...(p.channel === "原脚本（yuedong）" ? [] : [p.channel]),
+    ...(p.autoRole === false || p.useJump === false
+      ? [{ autoRole: p.autoRole !== false, useJump: p.useJump !== false }]
+      : []),
   ]);
 }
 function matchesCheckpoint(saved, current) {
@@ -128,6 +154,10 @@ function migrate(state) {
     // Missing DPI in an old plan meant fixed 240. Only explicit zero is auto.
     p.dpi ??= 240;
     gamePackage(p.channel);
+    // Keep the old manual fields in the checkpoint signature. Import their
+    // values once. An explicit null means the user changed characters.
+    if (p.roleInfo === undefined && (p.jump || (p.guild && p.guild !== "无")))
+      p.roleInfo = { guild: p.guild || "无", jump: p.jump || "", standby: "", at: 0 };
     if (p.port == null) {
       p.port = state.port ?? 16384;
       if (p.scheduled) {
@@ -155,6 +185,11 @@ function nextSettings(state, arg) {
     if (!Number.isInteger(p.port) || p.port < 1024 || p.port > 65535) throw Error("请输入有效的本地端口");
     if (p.scheduled && !/^([01]\d|2[0-3]):[0-5]\d$/.test(p.at)) throw Error("定时时间无效");
     const prev = state.profiles.find((x) => x.id === p.id);
+    // Only the scanner owns observations. Never accept stale renderer data
+    // when changing roles or emulator instances, or duplicating a profile.
+    if (!prev || cooldownKey(prev) !== cooldownKey(p)) p.roleInfo = null;
+    else if (prev.roleInfo !== undefined) p.roleInfo = prev.roleInfo;
+    else delete p.roleInfo;
     if (p.scheduled && (!prev || signature(prev.port, prev) !== signature(p.port, p)))
       throw Error("执行配置已更改，请核对设备并重新启用定时");
   }
@@ -170,6 +205,13 @@ function beginRun(state, mode, p, now = new Date()) {
   const pending = state.checkpoints[p.id];
   if (mode === "resume" && !matchesCheckpoint(pending?.key, key))
     throw Error("配置已更改，请还原设置或放弃断点后重新开始");
+  if (
+    mode === "resume" &&
+    !scanMode(p, mode) &&
+    pending.guild &&
+    pending.guild !== (p.roleInfo?.guild || "无")
+  )
+    throw Error("当前门派与断点不符，请核对角色");
   if (mode !== "resume" && pending) throw Error("已有未完成的行程，请继续执行或先放弃断点");
   if (due(state, now)) state.last[p.id] = dayKey(now);
   if (pending) return pending.points;
@@ -198,6 +240,8 @@ function read(dir) {
   return fs.existsSync(file) ? migrate(JSON.parse(fs.readFileSync(file, "utf8"))) : initial();
 }
 module.exports = {
+  scanMode,
+  recordRole,
   initial,
   dayKey,
   due,

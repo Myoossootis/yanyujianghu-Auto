@@ -48,11 +48,12 @@ const checked = (b) => (b ? "checked" : "");
 const request = window.desk.request;
 let state,
   tasks = [],
-  guilds,
-  jumps,
   problem,
   view = "home",
   group = "全部",
+  cadence = "all",
+  cycling = false,
+  waiting = "",
   query = "",
   run = false,
   paused = false,
@@ -62,11 +63,59 @@ let state,
   toastTimer,
   ask = false,
   activeName,
+  scanText = "",
+  scanOrigin = "",
   discovery = 0;
 const sections = { home: "今日行程", grid: "任务库", log: "运行记录", tune: "方案设置" };
 const p = () => state.profiles.find((x) => x.id === state.active);
 const def = (name) => tasks.find((d) => d.name === name);
-const enabled = () => p().queue.filter((t) => t.enabled !== false);
+const enabled = () =>
+  p()
+    .queue.filter((t) => t.enabled !== false)
+    .sort((a, b) => Number(!!a.loop) - Number(!!b.loop));
+const clockText = (ms) => {
+  const d = new Date(ms);
+  return (
+    (d.toDateString() === new Date().toDateString() ? "" : "明天 ") +
+    d.toLocaleTimeString("zh-CN", { hour12: false })
+  );
+};
+function queueBlocks(q = p().queue) {
+  const blocks = new Map();
+  q.forEach((t, i) => {
+    const d = def(t.name);
+    const name = d?.family || t.name;
+    const key = JSON.stringify([name, !!t.loop]);
+    if (!blocks.has(key)) blocks.set(key, { name, i, d, loop: !!t.loop, ids: [] });
+    blocks.get(key).ids.push(i);
+  });
+  return [...blocks.values()].sort((a, b) => Number(a.loop) - Number(b.loop));
+}
+function blockFor(index) {
+  return queueBlocks().find((b) => b.ids.includes(index));
+}
+function nextTo(index, delta) {
+  const list = queueBlocks();
+  const from = list.findIndex((b) => b.ids.includes(index)),
+    to = from + delta;
+  if (from < 0 || list[from].loop !== list[to]?.loop) return;
+  [list[from], list[to]] = [list[to], list[from]];
+  const q = p().queue;
+  p().queue = list.flatMap((b) => b.ids.map((i) => q[i]));
+}
+function blockStatus(names) {
+  const states = names.map((name) => status[name]);
+  const active = states.find((s) => ["current", "error", "stop"].includes(s?.state));
+  if (active || names.length === 1) return active || states[0];
+  const waiting = states.filter((s) => s?.state === "waiting").sort((a, b) => a.next - b.next)[0];
+  if (waiting) return waiting;
+  const done = states.filter(Boolean).length;
+  if (!done) return;
+  return {
+    state: done < names.length ? "partial" : states.every((s) => s?.state === "skip") ? "skip" : "done",
+    text: "已处理 " + done + " / " + names.length + " 项",
+  };
+}
 const modal = $("#modal");
 function notify(text) {
   if (modal.open) {
@@ -104,7 +153,7 @@ modal.addEventListener("cancel", (e) => {
   if (ask) e.preventDefault();
 });
 function take(info) {
-  ({ state, tasks, guilds, jumps, problem } = info);
+  ({ state, tasks, problem } = info);
   render();
 }
 async function save() {
@@ -213,10 +262,18 @@ function render() {
   }
 }
 function travelSummary(a) {
+  const r = a.roleInfo || {};
   return [
     a.ticket ? "优先使用马车票" : "不用马车票",
     a.carter ? "允许花银两乘车" : "不花银两乘车",
-    a.jump || "不使用轻功",
+    a.useJump === false ? "不使用轻功" : a.autoRole !== false ? "自动识别轻功" : r.jump || "不使用轻功",
+  ].join(" · ");
+}
+function roleLabel(info) {
+  return [
+    info.guild === "无" ? "未入门派" : info.guild,
+    "激发 " + (info.jump || "未激发"),
+    "备用 " + (info.standby || "未设置"),
   ].join(" · ");
 }
 function basicsBar() {
@@ -231,7 +288,7 @@ function basicsBar() {
     "</b></span>";
   return (
     '<button type="button" class="panel basicsBar" data-do="basics" aria-haspopup="dialog" title="' +
-    esc(travelSummary(a)) +
+    esc(travelSummary(a) + (a.roleInfo ? " · " + roleLabel(a.roleInfo) : "")) +
     '" ' +
     (run ? "disabled" : "") +
     "><strong>" +
@@ -239,7 +296,7 @@ function basicsBar() {
     "基础设置</strong>" +
     item("马车票", !!a.ticket) +
     item("银两乘车", !!a.carter) +
-    item("轻功", a.jump) +
+    item("轻功", a.useJump === false ? false : a.roleInfo?.jump || (a.autoRole !== false ? "自动" : false)) +
     icon("right") +
     "</button>"
   );
@@ -253,11 +310,12 @@ function home() {
     esc(date) +
     "　/　" +
     esc(p().role) +
+    (p().roleInfo ? "　/　" + esc(p().roleInfo.guild === "无" ? "未入门派" : p().roleInfo.guild) : "") +
     "</div><h2>" +
     esc(p().name) +
     '</h2><div class="title" id="summary"></div></section>' +
     basicsBar() +
-    '<section class="panel fill"><div class="bar"><h2>执行队列</h2>' +
+    '<section class="panel fill"><div class="bar"><div class="title"><h2>执行队列</h2><div id="phaseJump"></div></div>' +
     btn("view:grid", "添加任务", "plus", "link", run ? "disabled" : "") +
     '</div><div class="queue scroll" id="queue"></div><div class="progress"><div id="meter"></div></div><div id="controls" class="footer"></div></section></div>' +
     '<div class="column"><section class="panel device" id="device"></section><section class="panel fill"><div class="bar"><h2>运行动态</h2>' +
@@ -270,7 +328,9 @@ function home() {
 function queue() {
   if (!$("#queue")) return;
   const list = enabled(),
-    done = list.filter((x) => ["done", "skip"].includes(status[x.name]?.state)).length;
+    once = list.filter((t) => !t.loop),
+    loops = list.length - once.length,
+    done = once.filter((x) => ["done", "skip"].includes(status[x.name]?.state)).length;
   const pending = !run && state.checkpoints[p().id];
   const checks = Object.values(pending?.review || {}).flat().length;
   const current = pending?.current;
@@ -280,33 +340,74 @@ function queue() {
   $("#summary").innerHTML =
     (pending
       ? tag("待继续", "warn")
-      : tag(run ? (paused ? "已暂停" : "执行中") : "已选 " + list.length + " 项")) +
+      : tag(
+          run
+            ? paused
+              ? "已暂停"
+              : scanText
+                ? "识别角色"
+                : cycling
+                  ? waiting
+                    ? "冷却中"
+                    : "循环中"
+                  : "执行中"
+            : "已选 " + list.length + " 项",
+        )) +
     '<span class="sub">' +
     (pending
       ? esc(pausedAt) + (checks ? " · 待核对 " + checks + " 笔" : "")
       : run
-        ? done + " / " + list.length + " 项已处理"
+        ? scanText
+          ? esc(scanText)
+          : cycling
+            ? esc(waiting || (activeName ? "正在执行 · " + activeName : "循环任务准备中"))
+            : done + " / " + once.length + " 项已处理"
         : p().scheduled
           ? "每日 " + esc(p().at)
-          : "手动启动") +
+          : loops
+            ? "一次性 " + once.length + " 项 · 循环 " + loops + " 项"
+            : "手动启动") +
     "</span>";
-  $("#meter").style.width = (list.length ? (100 * done) / list.length : 0) + "%";
+  $("#meter").style.width = (cycling ? 100 : once.length ? (100 * done) / once.length : 0) + "%";
   const q = p().queue;
+  const blocks = queueBlocks();
+  $("#phaseJump").innerHTML =
+    blocks.some((b) => b.loop) && blocks.some((b) => !b.loop)
+      ? btn("phase:once", "一次性", "check", "link", 'title="跳到一次性任务"') +
+        btn("phase:loop", "循环", "refresh", "link", 'title="跳到循环任务"')
+      : "";
   $("#queue").innerHTML =
-    q
-      .map((t, i) => {
-        const d = def(t.name),
-          s = status[t.name];
+    blocks
+      .map(({ d, name, i, ids, loop }, pos) => {
         if (!d) return "";
+        const t = q[i],
+          names = ids.filter((j) => q[j].enabled !== false).map((j) => q[j].name);
+        const s = blockStatus(names);
+        const first = blocks[pos - 1]?.loop !== loop;
+        const title = loop ? "循环任务" : "一次性任务";
+        const caption = d.family
+          ? ids.map((j) => q[j].name + (q[j].enabled === false && names.length ? "（关）" : "")).join("、")
+          : detail(t, d);
         return (
+          (first
+            ? '<div class="phase ' +
+              (loop ? "repeat" : "") +
+              '">' +
+              icon(loop ? "refresh" : "check") +
+              "<b>" +
+              title +
+              "</b><small>" +
+              (loop ? "按冷却执行，直至停止" : "每次行程执行一遍") +
+              "</small></div>"
+            : "") +
           '<div class="row ' +
           (s?.state === "current" ? "current" : "") +
           '"><input type="checkbox" aria-label="' +
-          esc(t.name) +
+          esc(name) +
           '" data-toggle="' +
           i +
           '" ' +
-          checked(t.enabled !== false) +
+          checked(names.length > 0) +
           " " +
           (run ? "disabled" : "") +
           ">" +
@@ -314,9 +415,9 @@ function queue() {
           '<div class="details" data-do="edit:' +
           i +
           '"><strong>' +
-          esc(t.name) +
+          esc(name) +
           "</strong><small>" +
-          esc(s?.text || detail(t, d)) +
+          esc(s?.text || caption) +
           "</small></div>" +
           (s
             ? tag(
@@ -326,6 +427,8 @@ function queue() {
                   error: "异常",
                   current: paused ? "已暂停" : "执行中",
                   stop: "已停止",
+                  partial: "处理中",
+                  waiting: "待循环",
                 }[s.state],
                 s.state === "error" ? "error" : s.state === "skip" ? "warn" : "",
               )
@@ -334,8 +437,8 @@ function queue() {
             ? ""
             : (t.name === "采集" && !s ? btn("edit:" + i, "编辑路线", "", "link routeLink") : "") +
               '<div class="tools">' +
-              (i ? tool("up:" + i, "up", "上移") : "") +
-              (i !== q.length - 1 ? tool("down:" + i, "down", "下移") : "") +
+              (!first ? tool("up:" + i, "up", "上移") : "") +
+              (blocks[pos + 1]?.loop === loop ? tool("down:" + i, "down", "下移") : "") +
               tool("edit:" + i, "tune", "任务设置") +
               tool("remove:" + i, "close", "移出队列") +
               "</div>") +
@@ -346,7 +449,9 @@ function queue() {
     '<div class="empty">还没有安排任务<br>' + btn("view:grid", "去任务库挑选", "plus", "link") + "</div>";
   $("#controls").innerHTML = run
     ? btn(paused ? "continue" : "pause", paused ? "继续执行" : "暂停", paused ? "play" : "pause", "primary") +
-      btn("skip", "跳过当前", "", "", activeName ? "" : "disabled") +
+      (scanText
+        ? ""
+        : btn("skip", cycling ? "移出本次循环" : "跳过当前", "", "", activeName ? "" : "disabled")) +
       btn("stop", "停止", "stop", "stop")
     : state.checkpoints[p().id]
       ? btn("discard", "放弃断点", "close") + btn("retry", "断点继续", "refresh", "primary")
@@ -385,8 +490,16 @@ function device() {
           : "本地 ADB 连接",
     ) +
     "</small>" +
+    '<div class="deviceActions">' +
+    btn(
+      "recognize",
+      "识别角色",
+      "user",
+      "",
+      run ? "disabled" : 'title="打开主角面板，读取门派、激发和备用轻功"',
+    ) +
     btn("inspect", "只读定位", "pin", "", run ? "disabled" : "") +
-    "</div>";
+    "</div></div>";
 }
 function logs() {
   if (!$("#log")) return;
@@ -417,7 +530,24 @@ function library() {
     '<div class="bar" style="padding:0 0 14px"><input class="search" id="search" type="search" placeholder="搜索任务、地图或关键词" value="' +
     esc(query) +
     '">' +
-    btn("view:home", "查看队列  ·  " + p().queue.length, "home") +
+    '<div class="segments" aria-label="筛选执行方式">' +
+    [
+      ["all", "全部方式"],
+      ["once", "仅一次"],
+      ["loop", "可循环"],
+    ]
+      .map(([key, text]) =>
+        btn(
+          "cadence:" + key,
+          text,
+          "",
+          key === cadence ? "selected" : "",
+          'aria-pressed="' + (key === cadence) + '"',
+        ),
+      )
+      .join("") +
+    "</div>" +
+    btn("view:home", "查看队列  ·  " + queueBlocks().length + " 组", "home") +
     '</div><div class="filters">' +
     cats.map((x) => btn("filter:" + x, x, "", group === x ? "active" : "")).join("") +
     '</div><div class="library scroll" id="items"></div>';
@@ -428,38 +558,65 @@ function library() {
   cards();
 }
 function cards() {
+  const seen = new Set();
   $("#items").innerHTML =
     tasks
       .map((d, i) => {
         if (group === "不可用" ? !d.reason : d.reason || (group !== "全部" && group !== d.group)) return "";
+        if (cadence !== "all" && (cadence === "loop") !== !!d.repeatable) return "";
+        if (d.family && seen.has(d.family)) return "";
+        if (d.family) seen.add(d.family);
+        const members = d.family ? tasks.filter((x) => x.family === d.family) : [d];
+        const names = members.map((x) => x.name);
+        const cds = [...new Set(members.map((x) => x.cd))];
+        const caption = d.family ? names.join("、") : d.desc || d.name;
+        const places = d.family
+          ? members.length + " 处可选"
+          : d.name === "采集"
+            ? new Set(d.points.map((x) => x.item)).size + " 种材料"
+            : d.points.length
+              ? d.points.length + " 项可选"
+              : d.map;
         if (
-          ![d.name, d.map, d.desc, d.group, ...d.points.map((x) => [x.map, x.site, x.item].join(" "))]
+          ![
+            d.family,
+            d.group,
+            ...members.flatMap((x) => [x.name, x.map, x.desc]),
+            ...d.points.map((x) => [x.map, x.site, x.item].join(" ")),
+          ]
             .join(" ")
             .toLowerCase()
             .includes(query.toLowerCase().trim())
         )
           return "";
-        const j = p().queue.findIndex((t) => t.name === d.name);
+        const j = p().queue.findIndex((t) => names.includes(t.name));
         return (
           '<section class="panel card ' +
           (j >= 0 ? "chosen" : "") +
           '"><div class="title">' +
           tile(d) +
           '<div class="details"><strong>' +
-          esc(d.name) +
+          esc(d.family || d.name) +
           "</strong><small>" +
-          esc([d.group, d.map, d.cd].filter(Boolean).join(" · ")) +
+          esc([d.group, places, d.time].filter(Boolean).join(" · ")) +
           "</small></div></div><p>" +
-          esc(d.desc || d.name) +
-          '</p><div class="bar"><small>' +
-          esc(d.points.length ? d.points.length + " 项可选" : d.time || "不限时辰") +
+          esc(caption) +
+          '</p><div class="bar"><small class="' +
+          (d.repeatable ? "cycleLabel" : "singleLabel") +
+          '">' +
+          icon(d.repeatable ? "refresh" : "check") +
+          esc(
+            d.repeatable
+              ? "可循环 · " + (cds.length > 1 ? "按点冷却" : d.cd)
+              : "一次性" + (d.cd ? " · " + d.cd : ""),
+          ) +
           "</small>" +
           (d.reason
             ? tag(d.reason, "warn")
             : btn(
                 j < 0 ? "add:" + i : "edit:" + j,
-                j < 0 ? "加入队列" : "已加入",
-                j < 0 ? "plus" : "check",
+                d.family ? (j < 0 ? "选择地点" : "修改选择") : j < 0 ? "加入队列" : "已加入",
+                d.family ? "tune" : j < 0 ? "plus" : "check",
                 "link",
                 run ? "disabled" : "",
               )) +
@@ -479,6 +636,8 @@ function field(title, content, hint = "") {
   );
 }
 const basicSwitches = {
+  useJump: ["寻路使用轻功", "按路线使用已激发和备用轻功"],
+  autoRole: ["任务前自动识别", "读取主角门派、激发和备用轻功"],
   ticket: ["允许使用马车票", "跨图时检查包袱，优先使用有效车票"],
   carter: ["允许乘坐马车", "可通过驿站乘车，会消耗银两"],
   small: ["小视野模式", "与游戏内的视野设置保持一致"],
@@ -496,42 +655,49 @@ function settingSwitch(k, quick = false) {
       '="' +
       k +
       '" ' +
-      checked(p()[k]) +
+      checked(p()[k] ?? (k === "autoRole" || k === "useJump")) +
       ">",
     hint,
   );
 }
-function settingSelect(k, quick = false) {
-  const light = k === "jump";
-  const title = light ? "已激发轻功" : "所属门派";
-  const list = light ? ["不使用轻功", ...jumps] : guilds;
-  const value = p()[k] || (light ? "不使用轻功" : "无");
-  return field(
-    title,
-    '<select aria-label="' +
-      title +
-      '" data-' +
-      (quick ? "basic" : "prop") +
-      '="' +
-      k +
-      '">' +
-      options(list, value) +
-      "</select>",
+function roleReadout() {
+  const a = p(),
+    info = a.roleInfo;
+  const r = info || {};
+  const value = (title, text) => "<div><small>" + title + "</small><strong>" + esc(text) + "</strong></div>";
+  const hint = info?.at
+    ? "上次识别 " + new Date(info.at).toLocaleString("zh-CN", { hour12: false })
+    : info
+      ? "沿用上次方案，识别后更新"
+      : "请让角色停在游戏主界面。识别会自动翻页并返回。";
+  return (
+    '<div class="roleReadout" data-identified="' +
+    !!info?.at +
+    '" title="' +
+    esc(hint) +
+    '">' +
+    value("所属门派", info ? (r.guild === "无" ? (r.at ? "未入门派" : "待识别") : r.guild) : "待识别") +
+    value("已激发轻功", r.jump || (r.at ? "未激发" : "待识别")) +
+    value("备用轻功", r.standby || (r.at ? "未设置" : "待识别")) +
+    btn("recognize", r.at ? "重新识别" : "立即识别", "refresh", "", run ? "disabled" : "") +
+    "</div>"
   );
 }
 function openBasics() {
   show(
     "基础设置",
-    '<div class="basicsBody"><div class="basicsGroups"><section><h3>' +
+    '<div class="basicsBody">' +
+      roleReadout() +
+      '<div class="basicsGroups"><section><h3>' +
       icon("map") +
       "寻路与交通</h3>" +
-      settingSelect("jump", true) +
+      settingSwitch("useJump", true) +
       settingSwitch("ticket", true) +
       settingSwitch("carter", true) +
       "</section><section><h3>" +
       icon("user") +
       "角色与任务</h3>" +
-      settingSelect("guild", true) +
+      settingSwitch("autoRole", true) +
       settingSwitch("small", true) +
       settingSwitch("key", true) +
       '</section></div><div class="dailyOptions">' +
@@ -552,15 +718,14 @@ function openBasics() {
 function readBasics() {
   const draft = {};
   for (const el of modal.querySelectorAll("[data-basic]")) {
-    draft[el.dataset.basic] = el.type === "checkbox" ? el.checked : el.value === "不使用轻功" ? "" : el.value;
+    draft[el.dataset.basic] = el.type === "checkbox" ? el.checked : el.value;
   }
   return draft;
 }
 function basicsChanges(a, draft) {
   const execution =
     ["ticket", "carter", "key", "small"].some((k) => !!a[k] !== draft[k]) ||
-    (a.jump || "") !== draft.jump ||
-    (a.guild || "无") !== draft.guild;
+    ["autoRole", "useJump"].some((k) => (a[k] !== false) !== draft[k]);
   const time = (a.at || "08:00") !== draft.at;
   return {
     execution,
@@ -579,6 +744,9 @@ function updateBasics() {
   hint.textContent = warnings.join(" ");
   hint.hidden = !warnings.length;
   const commit = modal.querySelector('[data-do="saveBasics"]');
+  const scan = modal.querySelector('[data-do="recognize"]');
+  scan.disabled = changed;
+  scan.title = changed ? "请先保存或取消设置修改" : "只查看角色与轻功面板，不更换功法";
   commit.disabled = !changed || !modal.querySelector('[data-basic="at"]').validity.valid;
   commit.innerHTML = icon("check") + (confirm ? "保存并核对计划" : "保存设置");
 }
@@ -616,7 +784,9 @@ function settings() {
     "</div></div>" +
     text("name", "方案名称") +
     text("role", "角色备注") +
-    settingSelect("guild") +
+    roleReadout() +
+    settingSwitch("autoRole") +
+    settingSwitch("useJump") +
     field(
       "单点超时（分钟）",
       '<input type="number" min="1" max="90" data-prop="timeout" value="' + a.timeout + '">',
@@ -641,7 +811,6 @@ function settings() {
       "留空时自动读取 MuMu 的屏幕密度",
     ) +
     settingSwitch("small") +
-    settingSelect("jump") +
     settingSwitch("ticket") +
     settingSwitch("carter") +
     settingSwitch("key") +
@@ -671,7 +840,7 @@ function routeEditor() {
   const maps = [...new Set(d.points.map((x) => x.map))];
   show(
     "逐点采集",
-    "<p>角色亲自采集，按右侧顺序逐点前往。遇到空点会跳过，全程不用傀儡。</p>" +
+    "<p>一次性任务 · 按材料选择地点，按右侧顺序逐点采集。遇到空点会跳过，全程不用傀儡。</p>" +
       '<div class="routeEditor"><section><div class="routeFilter"><select id="routeMap" aria-label="筛选地图"><option value="">全部地图</option>' +
       options(maps, "") +
       '</select><input id="pointSearch" type="search" placeholder="找材料、地图或坐标"></div>' +
@@ -702,6 +871,13 @@ function routeEditor() {
 function renderRoute() {
   const { t, d } = editing;
   t.order = routeOrder(t);
+  for (const group of $("#points").querySelectorAll("details[data-material]")) {
+    const indexes = editing.buckets[Number(group.dataset.material)];
+    const n = indexes.filter((i) => t.selected[i]).length;
+    group.querySelector("small").textContent = n + " / " + indexes.length + " 处";
+    group.classList.toggle("selected", n > 0);
+    group.querySelector("button").textContent = n === indexes.length ? "清除" : "全选";
+  }
   $("#pointSummary").textContent = "采集路线 · " + t.order.length + " 个点";
   $("#routeList").innerHTML =
     t.order
@@ -723,9 +899,108 @@ function renderRoute() {
       })
       .join("") || '<div class="empty">' + icon("leaf") + "在左侧勾选要采集的材料</div>";
 }
+function modeButtons(loop, index, label) {
+  const target = index == null ? "task" : index;
+  return (
+    '<div class="segments" role="group" aria-label="' +
+    esc(label) +
+    '执行方式">' +
+    [false, true]
+      .map((on) =>
+        btn(
+          "mode:" + target + ":" + (on ? "loop" : "once"),
+          on ? "循环" : "一次",
+          "",
+          !!loop === on ? "selected" : "",
+          'aria-pressed="' + (!!loop === on) + '"',
+        ),
+      )
+      .join("") +
+    "</div>"
+  );
+}
+function familyEditor(d, i) {
+  const options = tasks
+    .filter((x) => x.family === d.family)
+    .sort((a, b) => a.map.localeCompare(b.map, "zh-CN"));
+  const list = options.map((x) => {
+    const current = p().queue.find((t) => t.name === x.name);
+    return { def: x, chosen: !!current, loop: !!current?.loop, enabled: current?.enabled !== false };
+  });
+  editing = { d, i, members: list };
+  show(
+    d.family,
+    '<p>勾选地点，每处可单独选择执行一次或按冷却循环。</p><div id="memberList"></div>' +
+      '<div class="memberHint" id="memberHint"></div>',
+    btn("dismiss", "取消") + btn("commit", i < 0 ? "加入队列" : "保存设置", "check", "primary"),
+  );
+  modal.classList.add("familyModal");
+  renderMembers();
+}
+function renderMembers() {
+  const { members } = editing;
+  $("#memberList").innerHTML = members
+    .map(({ def: d, chosen, enabled, loop }, i) => {
+      const hint = [
+        d.x >= 0 ? d.map + " (" + d.x + ", " + d.y + ")" : d.map,
+        d.cd,
+        d.time,
+        chosen && !enabled ? "未启用" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return (
+        '<div class="memberRow' +
+        (chosen ? " chosen" : "") +
+        '"><label><input type="checkbox" data-member="' +
+        i +
+        '" ' +
+        checked(chosen) +
+        "><span><strong>" +
+        esc(d.name) +
+        "</strong><small>" +
+        esc(hint) +
+        "</small></span></label>" +
+        modeButtons(loop, i, d.name) +
+        "</div>"
+      );
+    })
+    .join("");
+  const selected = members.filter((x) => x.chosen),
+    looping = selected.filter((x) => x.loop).length;
+  const notes = [...new Set(selected.map((x) => x.def.desc).filter(Boolean))];
+  $("#memberHint").textContent = [
+    "已选 " + selected.length + " 处 · 一次 " + (selected.length - looping) + " · 循环 " + looping,
+    looping ? "循环持续至手动停止" : "",
+    ...notes,
+  ]
+    .filter(Boolean)
+    .join("　");
+  modal.querySelector('[data-do="commit"]').disabled = !selected.length;
+}
+function saveMembers(q, members) {
+  // Keep existing slots in place. Other tasks may be interleaved in an old
+  // plan and their order is part of its resume signature.
+  for (const member of members) {
+    const name = member.def.name;
+    const index = q.findIndex((t) => t.name === name);
+    if (!member.chosen) {
+      if (index >= 0) q.splice(index, 1);
+      continue;
+    }
+    const t = index < 0 ? { name, enabled: true } : q[index];
+    if (member.loop) t.loop = true;
+    else delete t.loop;
+    if (index < 0) {
+      const previous = q.findLastIndex((x) => def(x.name)?.family === member.def.family);
+      q.splice(previous < 0 ? q.length : previous + 1, 0, t);
+    }
+  }
+}
 function edit(d, i = -1) {
   if (run) return;
   pointQuery = "";
+  if (d.family) return familyEditor(d, i);
   const t = i < 0 ? { name: d.name, enabled: true, selected: {} } : structuredClone(p().queue[i]);
   t.selected ??= {};
   editing = { d, t, i };
@@ -739,7 +1014,13 @@ function edit(d, i = -1) {
         .filter(Boolean)
         .map((x) => tag(x))
         .join("") +
+      (d.repeatable ? "" : tag("一次性", "idle")) +
       "</div><br>" +
+      (d.repeatable
+        ? '<div class="modeRow"><div>执行方式<small>循环会按冷却重复，直到手动停止</small></div><div id="taskMode">' +
+          modeButtons(t.loop, null, t.name) +
+          "</div></div>"
+        : "") +
       (d.options.length
         ? field(
             "执行选项",
@@ -781,7 +1062,8 @@ function pointSummary() {
 function points() {
   const { d, t } = editing;
   if (d.name === "采集") {
-    const entries = [];
+    const buckets = new Map();
+    const opened = new Set([...$("#points").querySelectorAll("details[open]")].map((x) => x.dataset.name));
     editing.matches = [];
     d.points.forEach((x, index) => {
       const place = x.map + " (" + x.site.replace("_", ", ") + ")";
@@ -789,20 +1071,49 @@ function points() {
       if (!(place + x.item).replaceAll(" ", "").includes(pointQuery.replaceAll(" ", "").replace("，", ",")))
         return;
       editing.matches.push(index);
-      entries.push(
+      if (!buckets.has(x.item)) buckets.set(x.item, []);
+      buckets.get(x.item).push(index);
+    });
+    const choice = (i, nested) => {
+      const x = d.points[i],
+        coords = "(" + x.site.replace("_", ", ") + ")";
+      return (
         '<label class="choice"><input type="checkbox" data-point="' +
-          index +
-          '" ' +
-          checked(t.selected[index]) +
-          "><span>" +
-          esc(x.item) +
-          "</span><small>" +
-          esc(place) +
-          "</small></label>",
+        i +
+        '" ' +
+        checked(t.selected[i]) +
+        "><span>" +
+        esc(nested ? x.map : x.item) +
+        "</span><small>" +
+        esc(nested ? coords : x.map + " " + coords) +
+        "</small></label>"
+      );
+    };
+    editing.buckets = [...buckets.values()];
+    const entries = editing.buckets.map((indexes, n) => {
+      if (indexes.length === 1) return choice(indexes[0], false);
+      const label = d.points[indexes[0]].item;
+      const open = opened.has(label) || !!pointQuery.trim() || !!editing.map;
+      return (
+        '<details class="material" data-material="' +
+        n +
+        '" data-name="' +
+        esc(label) +
+        '" ' +
+        (open ? "open" : "") +
+        "><summary>" +
+        icon("right") +
+        "<b>" +
+        esc(label) +
+        "</b><small></small>" +
+        btn("material:" + n, "全选", "", "link") +
+        "</summary>" +
+        indexes.map((i) => choice(i, true)).join("") +
+        "</details>"
       );
     });
     $("#points").innerHTML = entries.join("") || '<div class="empty">没有匹配的资源点</div>';
-    $("#matchCount").textContent = entries.length + " 个资源点";
+    $("#matchCount").textContent = entries.length + " 种材料 · " + editing.matches.length + " 个点";
     $("#routeAll").disabled = (!editing.map && !pointQuery.trim()) || !entries.length;
     $("#routeAll").textContent = pointQuery.trim() ? "添加匹配项" : "添加本图";
     renderRoute();
@@ -875,6 +1186,8 @@ function reviewNotice(discard = false) {
 }
 function confirmRun(mode) {
   const list = enabled();
+  const once = list.filter((t) => !t.loop),
+    loops = list.filter((t) => t.loop);
   const reminders = list.map((t) => confirmationHints[t.name]).filter(Boolean);
   const review = mode === "resume" ? reviewNotice() : "";
   const pending = mode === "resume" && state.checkpoints[p().id];
@@ -902,8 +1215,20 @@ function confirmRun(mode) {
       "</div>" +
       review +
       '<div class="choices"><p>' +
-      list.map(taskPreview).join("<br>") +
+      (once.length ? "<b>一次性任务</b><br>" + once.map(taskPreview).join("<br>") : "") +
+      (loops.length
+        ? (once.length ? "<br><br>" : "") +
+          "<b>循环任务</b><br>" +
+          loops.map((t) => taskPreview(t) + " · " + esc(def(t.name).cd)).join("<br>")
+        : "") +
       "</p></div>" +
+      (loops.length
+        ? '<div class="notice">先完成一次性任务，再按各点冷却循环，直至手动停止。循环期间不会再次启动每日计划。' +
+          (loops.length > 1 || loops.some((t) => Object.keys(t.selected || {}).length > 1)
+            ? "多个循环点同时启用时，需移动的点位最短间隔为 15 分钟。"
+            : "") +
+          "</div>"
+        : "") +
       (reminders.length ? '<div class="notice">' + reminders.join("<br>") + "</div>" : "") +
       "<p>程序不会输入账号密码。关闭窗口或点击停止即可中止后续输入。</p>",
     btn("dismiss", "取消") +
@@ -936,6 +1261,11 @@ function picture(area) {
 async function change(e) {
   const el = e.target,
     { toggle, prop, point, qty } = el.dataset;
+  if (el.dataset.member != null) {
+    editing.members[Number(el.dataset.member)].chosen = el.checked;
+    renderMembers();
+    return;
+  }
   if (point != null || qty != null) {
     const i = point ?? qty,
       t = editing.t,
@@ -962,6 +1292,7 @@ async function change(e) {
       el.value = p().port;
       return notify("请输入有效的端口");
     }
+    if (p().port !== Number(el.value)) p().roleInfo = null;
     p().port = Number(el.value);
     frame = locationInfo = null;
   } else if (toggle != null) {
@@ -972,7 +1303,7 @@ async function change(e) {
       editing.t.enabled = true;
       return;
     }
-    t.enabled = el.checked;
+    for (const j of blockFor(Number(toggle)).ids) p().queue[j].enabled = el.checked;
     status = {};
   } else if (prop) {
     if (!el.checkValidity() || (!el.value.trim() && el.type !== "checkbox" && prop !== "dpi")) {
@@ -985,14 +1316,9 @@ async function change(e) {
       return confirmRun("scheduled");
     }
     if (prop === "channel") frame = locationInfo = null;
+    if ((prop === "channel" || prop === "role") && p()[prop] !== el.value.trim()) p().roleInfo = null;
     p()[prop] =
-      el.type === "checkbox"
-        ? el.checked
-        : el.type === "number"
-          ? Number(el.value)
-          : el.value === "不使用轻功"
-            ? ""
-            : el.value.trim();
+      el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
   } else return;
   if (
     (el.id === "port" || toggle != null || (prop && prop !== "at" && prop !== "scheduled")) &&
@@ -1003,8 +1329,13 @@ async function change(e) {
     if (view === "tune") settings();
   }
   await save();
-  if (prop || el.id === "port") header();
-  else render();
+  if (prop || el.id === "port") {
+    header();
+    if (view === "tune" && ["role", "channel", "port"].includes(prop || el.id)) {
+      const row = $(".settings .roleReadout");
+      if (row) row.outerHTML = roleReadout();
+    }
+  } else render();
 }
 async function action(cmd) {
   const [k, s] = cmd.split(":"),
@@ -1026,6 +1357,15 @@ async function action(cmd) {
   if (k === "filter") {
     group = s;
     library();
+    return;
+  }
+  if (k === "cadence") {
+    cadence = s;
+    library();
+    return;
+  }
+  if (k === "phase") {
+    $(s === "loop" ? "#queue .phase.repeat" : "#queue .phase")?.scrollIntoView({ block: "start" });
     return;
   }
   if (k === "photo") return show("画面预览", picture(), "", true);
@@ -1059,6 +1399,17 @@ async function action(cmd) {
     return;
   }
   if (k === "inspect") return request("run", "inspect");
+  if (k === "recognize") {
+    if (modal.open && basicsChanges(p(), readBasics()).changed) return;
+    scanOrigin = modal.open ? "basics" : view;
+    try {
+      await request("run", "recognize");
+    } catch (err) {
+      scanOrigin = "";
+      throw err;
+    }
+    return;
+  }
   if (k === "basics") return openBasics();
   if (k === "saveBasics") return saveBasics();
   if (k === "start" || k === "retry") {
@@ -1125,6 +1476,31 @@ async function action(cmd) {
   }
   if (k === "edit") return edit(def(q[i].name), i);
   if (k === "add") return edit(tasks[i]);
+  if (k === "mode") {
+    const loop = cmd.endsWith(":loop");
+    if (s === "task") {
+      if (loop) editing.t.loop = true;
+      else delete editing.t.loop;
+      $("#taskMode").innerHTML = modeButtons(loop, null, editing.t.name);
+    } else {
+      editing.members[i].chosen = true;
+      editing.members[i].loop = loop;
+      renderMembers();
+    }
+    return;
+  }
+  if (k === "material") {
+    const selected = editing.t.selected,
+      ids = editing.buckets[i];
+    const remove = ids.every((j) => selected[j]);
+    for (const j of ids) {
+      if (remove) delete selected[j];
+      else selected[j] = 1;
+      $('#points [data-point="' + j + '"]').checked = !remove;
+    }
+    renderRoute();
+    return;
+  }
   if (["routeUp", "routeDown", "routeDrop", "routeAll"].includes(k)) {
     const { t } = editing;
     if (k === "routeAll") {
@@ -1149,12 +1525,18 @@ async function action(cmd) {
   }
   if (k === "commit") {
     const { d, t, i: idx } = editing;
-    if (d.points.length && !Object.keys(t.selected).length) return notify("请先勾选明细");
-    if (d.options.length) t.value = d.options[$("#option").selectedIndex];
-    if (idx < 0) q.push(t);
-    else q[idx] = t;
+    if (editing.members) {
+      if (!editing.members.some((m) => m.chosen)) return notify("请先选择地点");
+      saveMembers(q, editing.members);
+    } else {
+      if (d.points.length && !Object.keys(t.selected).length) return notify("请先勾选明细");
+      if (d.options.length) t.value = d.options[$("#option").selectedIndex];
+      if (idx < 0) q.push(t);
+      else q[idx] = t;
+    }
     hide();
   } else if (k === "port") {
+    if (p().port !== i) p().roleInfo = null;
     p().port = i;
     frame = locationInfo = null;
     hide();
@@ -1167,15 +1549,16 @@ async function action(cmd) {
     const name = $("#newName").value.trim();
     if (!name) return notify("请输入方案名称");
     const a = { ...structuredClone(p()), id: Date.now(), name, scheduled: false };
+    a.roleInfo = null;
     if (s !== "copy") a.queue = [{ name: "定位检查" }];
     state.profiles.push(a);
     state.active = a.id;
     frame = locationInfo = null;
     hide();
   } else if (k === "remove") {
-    q.splice(i, 1);
+    for (const j of blockFor(i).ids.reverse()) q.splice(j, 1);
     hide();
-  } else if (k === "up" || k === "down") q.splice(i + (k === "up" ? -1 : 1), 0, q.splice(i, 1)[0]);
+  } else if (k === "up" || k === "down") nextTo(i, k === "up" ? -1 : 1);
   else return;
   status = {};
   const invalidated = p().scheduled && k !== "drop";
@@ -1209,12 +1592,27 @@ function event(e) {
   if (e.type === "start") {
     discovery++;
     hide();
+    scanText = e.scan ? "正在连接 MuMu" : "";
+    if (e.mode !== "recognize") scanOrigin = "";
     run = true;
+    cycling = false;
+    waiting = "";
     paused = false;
     status = {};
     frame = locationInfo = null;
     activeName = null;
     view = "home";
+    render();
+    return;
+  }
+  if (e.type === "scanning") {
+    scanText = e.text;
+    queue();
+    return;
+  }
+  if (e.type === "role") {
+    p().roleInfo = e.info;
+    scanText = "";
     render();
     return;
   }
@@ -1231,9 +1629,26 @@ function event(e) {
     );
     return;
   }
+  if (e.type === "cycleStart") {
+    cycling = true;
+    delete state.checkpoints[p().id];
+  }
+  if (e.type === "cycleResult" || e.type === "cycleWait") {
+    activeName = null;
+    const next = e.name + " · 下次 " + clockText(e.next);
+    status[e.name] = { state: "waiting", text: next, next: e.next };
+    if (e.type === "cycleWait") {
+      waiting = next;
+      status[e.name].text = e.point ? e.point + " · 下次 " + clockText(e.next) : next;
+    }
+  }
   if (e.type === "progress") {
+    waiting = "";
     activeName = e.name;
-    status[e.name] = { state: "current", text: e.point + " · " + (e.index + 1) + " / " + e.total };
+    status[e.name] = {
+      state: "current",
+      text: (def(e.name)?.family ? e.name + " · " : "") + e.point + " · " + (e.index + 1) + " / " + e.total,
+    };
   }
   if (e.type === "pause") paused = e.on;
   if (e.type === "result") {
@@ -1242,13 +1657,28 @@ function event(e) {
   }
   if (["end", "stopped", "failure"].includes(e.type)) {
     if (modal.open) hide();
+    const origin = scanOrigin;
+    scanOrigin = scanText = "";
     run = false;
+    cycling = false;
+    waiting = "";
+    for (const s of Object.values(status)) {
+      if (s.state === "waiting") {
+        s.state = "stop";
+        s.text = "已退出循环";
+      }
+    }
     paused = false;
     activeName = null;
     state.checkpoints = e.checkpoints;
     if (e.name) status[e.name] = { state: e.type === "failure" ? "error" : "stop", text: e.text };
     if (e.type === "failure") notify(e.text);
+    if (origin === "tune" && e.type === "end") view = "tune";
     render();
+    if (origin && e.type === "end" && p().roleInfo) {
+      if (origin === "basics") openBasics();
+      else notify(roleLabel(p().roleInfo));
+    }
     return;
   }
   queue();

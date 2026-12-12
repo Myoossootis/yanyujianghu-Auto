@@ -1,4 +1,6 @@
-const { setup, prepare } = require("./plans.cjs");
+const { setup, prepare, applyRole, syncJumpRouting } = require("./plans.cjs");
+const { recognizeRole } = require("./recognition.cjs");
+const { cycleSlots, runCycles, isSkipped } = require("./cycles.cjs");
 const { gatherNode } = require("./gather.cjs");
 function crop(frame, box) {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(Math.trunc);
@@ -255,7 +257,7 @@ function configure(c, host, profile, frame, io) {
     checkPurchase(c, host, exec, action, item, balance, unitPrice);
   z.select = (_, title, items) => host.select({ title, items });
   z.getZdjlFoldFileNames = () => [];
-  v.maps.supportJumpImprove(false);
+  syncJumpRouting(v);
   return rect;
 }
 async function locate(c, host, io) {
@@ -450,6 +452,7 @@ async function perform(c, host, a, io) {
   v.action.manager.next();
   v.action.manager.activeAction = a;
   if (v.role.jump.type === v.const.speed.escort) v.role.jump.type = v.const.speed.walk;
+  syncJumpRouting(v);
   v.role.battleArray.isEnabledSwitch = a.name === "复位阵法";
   v.role.curProject = { id: 1, name: io.profile.name, [a.stage]: { [a.name]: a.value } };
   if (a.requireTime && !v.data.runtime.gameTime) {
@@ -482,19 +485,43 @@ async function perform(c, host, a, io) {
   if (skipped) throw skipped;
   return "执行流程已结束";
 }
+function pointLabel(a) {
+  return a.map === "原地"
+    ? "原地"
+    : [a.map, ...(a.x >= 0 && a.y >= 0 ? [a.x, a.y] : []), ...(a.name === "采集" ? [a.objectName] : [])].join(
+        " ",
+      );
+}
 async function run(io) {
   const host = createHost(io),
     p = io.profile;
-  const c = setup(host, p),
+  // A fresh scan must happen before expanding guild-specific points or
+  // changing shute's maps for a particular jump. Format the maps only once.
+  const c = setup(host, io.scan ? { ...p, roleInfo: null } : p),
     v = c.v6;
+  if (io.scan) {
+    configure(c, host, p, host.getFrame(), io);
+    const result = await recognizeRole(c, host, (text) => io.emit({ type: "scanning", text }));
+    host.assertHealthy();
+    const roleInfo = { ...result, at: Date.now() };
+    applyRole(c, host, { ...p, roleInfo });
+    if (host.rpc("role", roleInfo) !== true) throw Error("未能记录识别结果");
+    p.roleInfo = roleInfo;
+    if (io.scan === "only") return;
+  }
   const groups = prepare(c, p);
   const resume = new Set(io.resume);
   if (!groups.length) throw Error("请选择至少一项任务");
-  const frame = host.getFrame();
-  configure(c, host, p, frame, io);
+  if (!io.scan) configure(c, host, p, host.getFrame(), io);
   for (const [id, time] of Object.entries(io.cooldowns || {}))
     v.data.actionExecuteTime.setEndTime(host, id, time);
-  for (const { task, actions } of groups) {
+  const loops = cycleSlots(
+    v,
+    groups.filter((g) => g.task.loop),
+    io.cooldowns,
+    io.deferred,
+  );
+  for (const { task, actions } of groups.filter((g) => !g.task.loop)) {
     const name = task.name;
     if (resume.has("skip/" + name)) {
       io.emit({ type: "result", name, status: "skip", complete: 0, skipped: actions.length });
@@ -522,10 +549,13 @@ async function run(io) {
         name,
         index,
         total: actions.length,
-        point:
-          a.map === "原地" ? "原地" : [a.map, a.x, a.y, ...(name === "采集" ? [a.objectName] : [])].join(" "),
+        point: pointLabel(a),
       });
       try {
+        // A few definitions only expose the circle executor. In one-shot
+        // mode it must not travel to a cooling point and wait there.
+        if (a.stage === "circle" && a.cd && io.cooldowns?.[a.id] + v.time.formatTime(a.cd) > Date.now())
+          throw new v.error.InCD(a.name);
         const msg = await perform(c, host, a, io);
         host.assertHealthy();
         io.emit({ type: "checkpoint", name, checkpoint, id: a.id, cd: a.cd ? Date.now() : 0 });
@@ -533,11 +563,7 @@ async function run(io) {
         io.log(name + " · " + msg);
       } catch (err) {
         host.assertHealthy();
-        if (
-          err instanceof v.error.ActionDisabled ||
-          err instanceof v.error.InCD ||
-          err instanceof v.error.ActionCompleted
-        ) {
+        if (isSkipped(v, err)) {
           skipped++;
           if (!err.retryOnResume)
             io.emit({ type: "checkpoint", name, checkpoint: skippedPoint, id: a.id, cd: 0 });
@@ -554,5 +580,24 @@ async function run(io) {
       skipped,
     });
   }
+  if (!loops.length) return;
+  if (host.rpc("cycleStart", {}) !== true) throw Error("未能保存一次性任务进度");
+  v.data.runtime.isUseCarter = false;
+  v.data.runtime.isUseReturnCharm = false;
+  await runCycles(v, loops, {
+    wait({ name, action, next }) {
+      io.emit({ type: "cycleWait", name, point: pointLabel(action), next });
+      // Recheck wall time after a pause or system sleep, without taking screenshots.
+      while (next > Date.now()) host.sleep(Math.min(next - Date.now(), 1000));
+    },
+    async execute({ name, action, index, total }) {
+      io.emit({ type: "progress", name, point: pointLabel(action), index, total, loop: true });
+      await perform(c, host, action, io);
+      host.assertHealthy();
+    },
+    result(info) {
+      if (host.rpc("cycleResult", info) !== true) throw Error("循环冷却记录未保存，已停止");
+    },
+  });
 }
 module.exports = { createHost, configure, crop, locate, stable, perform, run, excludeAttempts };

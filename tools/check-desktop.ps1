@@ -2,7 +2,7 @@
 # Run with pwsh. A scene returns one SCREEN=<JPEG base64> line, never an image file.
 [CmdletBinding()]
 param(
-  [ValidateSet('smoke','home','preview','grid','edit','route','tune','new','log','photo','live','basics')]
+  [ValidateSet('smoke','home','preview','grid','edit','route','tune','new','log','photo','live','basics','recognized','family','mixed')]
   [string]$Scene = 'smoke',
   [ValidateRange(1030, 3840)][int]$Width = 1280,
   [ValidateRange(685, 2160)][int]$Height = 832,

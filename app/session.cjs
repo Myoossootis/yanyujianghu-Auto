@@ -2,10 +2,15 @@ const path = require("node:path");
 const { Worker } = require("node:worker_threads");
 const { Device } = require("./adb.cjs");
 class Session {
-  constructor({ profile, resume, cooldowns, port, emit, preview, device }) {
+  constructor({ profile, resume, cooldowns, port, emit, preview, device, scan }) {
     this.emit = emit;
+    this.scan = scan;
     this.preview = preview;
-    this.profile = profile;
+    this.profile = {
+      ...profile,
+      queue: [...(profile.queue || [])].sort((a, b) => Number(!!a.loop) - Number(!!b.loop)),
+    };
+    this.deferred = {};
     this.resume = new Set(resume);
     this.cooldowns = { ...cooldowns };
     this.abort = new AbortController();
@@ -17,7 +22,7 @@ class Session {
     this.last = Date.now();
     this.tick = setInterval(() => {
       const now = Date.now();
-      if (!this.paused && !this.question) this.working += now - this.last;
+      if (!this.paused && !this.question && !this.waiting) this.working += now - this.last;
       this.last = now;
       if (this.working > 1000 * 60 * (profile.timeout || 20))
         this.finish("failure", "单个点位执行超时，已停止");
@@ -42,7 +47,14 @@ class Session {
     this.flags = new Int32Array(shared);
     Atomics.store(this.flags, 0, this.paused ? 1 : 0);
     const worker = (this.worker = new Worker(path.join(__dirname, "worker.cjs"), {
-      workerData: { profile: this.profile, resume: [...this.resume], cooldowns: this.cooldowns, shared },
+      workerData: {
+        profile: this.profile,
+        resume: [...this.resume],
+        cooldowns: this.cooldowns,
+        deferred: this.deferred,
+        shared,
+        scan: this.scan,
+      },
     }));
     worker.on("message", (msg) => {
       if (this.worker !== worker || this.ended) return;
@@ -51,8 +63,14 @@ class Session {
           this.pending = this.rpc(msg, worker);
           return;
         case "progress":
+          this.waiting = false;
           this.working = 0;
           this.active = msg.name;
+          break;
+        case "cycleWait":
+          this.active = null;
+          this.waiting = true;
+          this.working = 0;
           break;
         case "result":
           this.active = null;
@@ -96,6 +114,30 @@ class Session {
           this.preview(result);
           this.lastPreview = Date.now();
         }
+      } else if (method === "role") {
+        if (!this.scan || this.active || this.paused || this.frameEpoch !== this.pauseEpoch)
+          throw Error("角色识别已中断，请重新识别");
+        if (this.emit({ type: "role", info: params }) !== true) throw Error("未能保存本次角色识别结果");
+        this.profile.roleInfo = params;
+        this.scan = "";
+        this.working = 0;
+        result = true;
+      } else if (method === "cycleStart") {
+        if (this.active || !this.profile.queue.some((t) => t.enabled !== false && t.loop))
+          throw Error("循环队列无效");
+        if (!this.cycling && this.emit({ type: "cycleStart" }) !== true)
+          throw Error("一次性任务进度未保存，未启动循环");
+        this.cycling = true;
+        this.profile.queue = this.profile.queue.filter((t) => t.loop);
+        this.working = 0;
+        result = true;
+      } else if (method === "cycleResult") {
+        if (!this.cycling || this.active !== params.name) throw Error("循环任务已切换");
+        if (this.emit({ ...params, type: "cycleResult" }) !== true) throw Error("循环结果保存失败");
+        if (params.cd) this.cooldowns[params.id] = params.cd;
+        this.deferred[params.id] = params.next;
+        this.active = null;
+        result = true;
       } else if (method === "protect") {
         const { point, checkpoint, label } = params;
         if (
@@ -164,11 +206,16 @@ class Session {
     const name = this.active;
     const old = this.worker;
     this.worker = null;
-    // Discard the whole consumed prefix. A previously skipped task must not run again.
-    this.profile.queue = this.profile.queue.slice(this.profile.queue.findIndex((t) => t.name === name) + 1);
-    const checkpoint = "skip/" + name;
-    this.resume.add(checkpoint);
-    this.emit({ type: "checkpoint", name, checkpoint, id: "", cd: 0 });
+    if (this.cycling) {
+      // Other jobs, including earlier ones, may still be due later.
+      this.profile.queue = this.profile.queue.filter((t) => t.name !== name);
+    } else {
+      // Discard the whole consumed prefix. A previously skipped task must not run again.
+      this.profile.queue = this.profile.queue.slice(this.profile.queue.findIndex((t) => t.name === name) + 1);
+      const checkpoint = "skip/" + name;
+      this.resume.add(checkpoint);
+      this.emit({ type: "checkpoint", name, checkpoint, id: "", cd: 0 });
+    }
     this.emit({ type: "result", name, status: "skip", skipped: 1, complete: 0 });
     this.active = null;
     // Terminating the worker alone does not finish the device request it already submitted.
