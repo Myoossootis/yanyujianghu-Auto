@@ -106,9 +106,7 @@ function invoice(c, h) {
   const cost = read(213),
     balance = read(271);
   if (!cost || balance == null) return null;
-  const area = box(-351, -250, 701, 560);
   return {
-    area,
     cost,
     balance,
     goods: h.getScreenAreaColors(box(-340, -247, 680, 430)).data,
@@ -133,26 +131,9 @@ async function payBill(c, h, protect, read = () => frame(h, () => invoice(c, h))
   const left = first.balance - first.cost;
   if (left < reserve) throw Error("商会 · 余额不足或付款后不足 " + amount(reserve) + "，未付款");
   h.sleep(280);
-  if (!sameBill(first, await read())) throw Error("商会 · 货物或金额尚未稳定，未付款");
-  const label = "商会 · 洛阳整批提货 · " + amount(first.cost);
-  if (
-    h.rpc("ask", {
-      title: "确认支付商会货款",
-      text:
-        "本批共 " +
-        amount(first.cost) +
-        "，现有 " +
-        amount(first.balance) +
-        "，付款后剩 " +
-        amount(left) +
-        "。请核对货仓清单，确认后支付整批货款。",
-      area: first.area,
-      useLastFrame: true,
-    }) !== true
-  )
-    throw Error("商会 · 已取消付款");
   const current = await read();
-  if (!sameBill(first, current)) throw Error("商会 · 确认期间货物、金额或画面发生变化，未付款");
+  if (!sameBill(first, current)) throw Error("商会 · 货物、金额或画面发生变化，未付款");
+  const label = "商会 · 洛阳整批提货 · " + amount(first.cost) + " · 预计剩余 " + amount(left);
   if (protect(label) !== true) throw Error("商会 · 付款记录保存失败，未付款");
   c.v6.zdjl.click(h, current.button);
   return { balance: first.balance, cost: first.cost, left };

@@ -9,12 +9,13 @@ const { synthetic } = require("./fixture.cjs");
 const local = existsSync(sourcePath) ? test : test.skip;
 
 // Use the pinned script's actual shop executor and click path. Only the device,
-// recognition results and user's answer are supplied by this in-memory fixture.
+// recognition results and checkpoint replies are supplied by this in-memory fixture.
 function shop({
   balance = 2,
   total = 0.4,
-  answer = true,
   after = total,
+  currency,
+  screenPrice,
   gold = false,
   open = true,
   replace = false,
@@ -23,13 +24,14 @@ function shop({
   resume = [],
   lostReply = false,
 } = {}) {
-  const frame = synthetic(1600, 900);
+  const frame = synthetic(1600, 900, undefined, screenPrice);
   const events = [];
   const selected = twoItems ? { 0: 1, 1: 2 } : { 1: 2 };
   const profile = { queue: [{ name: "购物", selected }] };
+  let reads = 0;
   const charge = () => {
     if (twoItems && action.shopping.解毒丹 && !events.includes("pay")) return 0.2;
-    return events.includes("ask") ? after : total;
+    return reads > 1 ? after : total;
   };
   const io = {
     profile,
@@ -39,22 +41,11 @@ function shop({
         events.push("save");
         return store(data);
       }
-      if (method === "ask") {
-        events.push("ask");
-        if (replace) {
-          const { x, y, width } = data.area;
-          const start = (y + 40) * frame.width + x;
-          for (let row = 0; row < 30; row++) {
-            const offset = (start + row * frame.width) * 4;
-            frame.data.fill(255, offset, offset + width * 4);
-          }
-        }
-        return answer;
-      }
       if (method === "input") {
         const button = c.购物框.购买;
         if (data[0] === button.centerX && data[1] === button.centerY) {
           balance -= charge();
+          reads = 0;
           events.push("pay");
           if (lostReply) throw Error("设备断开");
         }
@@ -79,6 +70,19 @@ function shop({
   v.popup.isShopOpenedAsync = async () => open;
   v.api.getMoneyAsync = async () => balance;
   v.api.getPriceAsync = async () => charge();
+  const readPrice = v.api._getPrice;
+  v.api._getPrice = (area, zoom) => {
+    reads++;
+    if (screenPrice) return readPrice(area, zoom);
+    if (replace && reads === 2) {
+      const { 购买, 主体 } = c.购物框;
+      for (let row = 0; row < 30; row++) {
+        const offset = ((主体.y + 40 + row) * frame.width + 购买.x) * 4;
+        frame.data.fill(255, offset, offset + 购买.width * 4);
+      }
+    }
+    return currency ?? Math.round(charge() * 1000) + "文";
+  };
   v.api.checkPriceAsync = async (_, price) => total !== 0 && (price === 0.2 || price === total);
   // The original item search already tests the currency once before adding units.
   let checks = 0;
@@ -86,22 +90,33 @@ function shop({
   return { events, action, skip, buy: () => exec.doExecuteAsync(host, action) };
 }
 
-local("shop pays once after confirming two units at the expected total", async () => {
+local("shop automatically pays once for two units at the expected silver total", async () => {
   const { events, buy } = shop();
   assert.equal(await buy(), true);
-  assert.deepEqual(events, ["ask", "save", "pay"]);
+  assert.deepEqual(events, ["save", "pay"]);
 });
 
-local("a single shop visit requires a new confirmation for every item", async () => {
+local("native shute price glyphs must include the matching silver units for automatic checkout", async () => {
+  const exact = shop({ screenPrice: "400文" });
+  await exact.buy();
+  assert.deepEqual(exact.events, ["save", "pay"]);
+  for (const screenPrice of ["400", "400两", "401文"]) {
+    const wrong = shop({ screenPrice });
+    await assert.rejects(wrong.buy(), /币种或总价/);
+    assert.deepEqual(wrong.events, []);
+  }
+});
+
+local("a single shop visit checkpoints every item without prompting", async () => {
   const { events, buy } = shop({ twoItems: true });
   assert.equal(await buy(), true);
-  assert.deepEqual(events, ["ask", "save", "pay", "ask", "save", "pay"]);
+  assert.deepEqual(events, ["save", "pay", "save", "pay"]);
 });
 
 local("the next item is blocked if earlier purchases have depleted the budget", async () => {
   const { events, buy } = shop({ twoItems: true, balance: 1 });
   await assert.rejects(buy());
-  assert.deepEqual(events, ["ask", "save", "pay"]);
+  assert.deepEqual(events, ["save", "pay"]);
 });
 
 local("a failed checkpoint prevents a confirmed payment", async () => {
@@ -114,7 +129,7 @@ local("a failed checkpoint prevents a confirmed payment", async () => {
   ]) {
     const { events, buy } = shop({ store });
     await assert.rejects(buy());
-    assert.deepEqual(events, ["ask", "save"]);
+    assert.deepEqual(events, ["save"]);
   }
 });
 
@@ -126,7 +141,7 @@ local("a lost payment reply excludes just that item when resuming the same shop"
   };
   const first = shop({ twoItems: true, lostReply: true, store });
   await assert.rejects(first.buy(), /设备断开/);
-  assert.deepEqual(first.events, ["ask", "save", "pay"]);
+  assert.deepEqual(first.events, ["save", "pay"]);
   assert.equal(records.length, 1);
   assert.match(records[0].label, /成都药铺.*解毒丹 × 1.*0\.2 两/);
   const resume = () => JSON.parse(JSON.stringify(records.map((x) => x.checkpoint)));
@@ -135,7 +150,7 @@ local("a lost payment reply excludes just that item when resuming the same shop"
   assert.deepEqual(second.action.shopping, { 止血散: 2 });
   assert.equal(second.action.objectName, '{"止血散":2}');
   assert.equal(await second.buy(), true);
-  assert.deepEqual(second.events, ["ask", "save", "pay"]);
+  assert.deepEqual(second.events, ["save", "pay"]);
   assert.match(records[1].label, /止血散 × 2/);
   const third = shop({ twoItems: true, resume: resume() });
   assert(third.skip);
@@ -163,16 +178,15 @@ for (const [reason, options] of [
   ["overcharge", { total: 0.6 }],
   ["gold currency at checkout", { gold: true }],
   ["missing shop", { open: false }],
-  ["cancelled confirmation", { answer: false }],
-  ["non-boolean confirmation", { answer: 1 }],
-  ["price change during confirmation", { after: 0.6 }],
+  ["unreadable currency", { currency: "400" }],
+  ["non-silver price", { currency: "400元宝" }],
+  ["price change between checks", { after: 0.6 }],
   ["item change at the same price", { replace: true }],
 ]) {
   local("shop blocks payment on " + reason, async () => {
     const { events, buy } = shop(options);
     await assert.rejects(buy());
-    assert(!events.includes("pay"));
-    if ("after" in options || "answer" in options || options.replace) assert.deepEqual(events, ["ask"]);
+    assert.deepEqual(events, []);
   });
 }
 

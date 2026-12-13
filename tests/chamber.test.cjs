@@ -5,6 +5,7 @@ const { setup, catalog, prepare } = require("../app/plans.cjs");
 const { perform, run, createHost, configure, excludeAttempts } = require("../app/engine.cjs");
 const { wen, amount, money, payBill, invoice } = require("../app/chamber.cjs");
 const { Session } = require("../app/session.cjs");
+const { region } = require("./fixture.cjs");
 const local = existsSync(require("../app/shute.cjs").sourcePath) ? test : test.skip;
 const profile = { queue: [{ name: "商会" }], dpi: 320 };
 const point = "商会/商会_洛阳_31_12",
@@ -37,7 +38,7 @@ test("silver totals are integer wen and require explicit currency units", () => 
   for (const text of ["", "10", "1元宝", "5两2", "1两1000文", "10文3两", null, undefined])
     assert.equal(wen(text), null);
 });
-function payment({ reply = true, saved = true, change = {}, balance = 15750, fail = false } = {}) {
+function payment({ saved = true, change = {}, balance = 15750, fail = false } = {}) {
   const log = [];
   const c = {
     v6: {
@@ -55,15 +56,9 @@ function payment({ reply = true, saved = true, change = {}, balance = 15750, fai
     cost: 12345,
     button: { x: 920, y: 709 },
     goods: [0x333333, 0x135ab8],
-    area: { x: 12, y: 13, width: 30, height: 50 },
   };
-  const h = {
-    sleep() {},
-    rpc(method, data) {
-      log.push([method, data]);
-      return reply;
-    },
-  };
+  const h = { sleep() {} };
+  let reads = 0;
   return {
     log,
     execute: () =>
@@ -74,36 +69,32 @@ function payment({ reply = true, saved = true, change = {}, balance = 15750, fai
           log.push(["save", label]);
           return saved;
         },
-        () => (log.length ? { ...bill, ...change } : bill),
+        () => (reads++ ? { ...bill, ...change } : bill),
       ),
   };
 }
-test("a warehouse preview must be confirmed and saved before the single charge", async () => {
+test("a stable warehouse bill is saved and paid once without a prompt", async () => {
   const s = payment();
   assert.deepEqual(await s.execute(), { balance: 15750, cost: 12345, left: 3405 });
   assert.deepEqual(
     s.log.map((e) => e[0]),
-    ["ask", "save", "tap"],
+    ["save", "tap"],
   );
-  assert(s.log[0][1].useLastFrame);
-  assert.match(s.log[0][1].text, /12两345文.*15两750文.*3两405文/);
-  assert.match(s.log[1][1], /商会.*12两345文/);
+  assert.match(s.log[0][1], /商会.*12两345文.*3两405文/);
 });
-test("insufficient silver, refusal or an unacknowledged checkpoint never pays", async () => {
+test("insufficient silver or an unacknowledged checkpoint never pays", async () => {
   for (const opts of [
     { balance: 12844 },
-    { reply: false },
-    { reply: 1 },
     { saved: false },
     { saved: null },
     { saved: Promise.resolve(true) },
   ]) {
     const s = payment(opts);
-    await assert.rejects(s.execute(), /未付款|取消付款/);
+    await assert.rejects(s.execute(), /未付款/);
     assert(!s.log.some((e) => e[0] === "tap"));
   }
 });
-test("a changed item at the same price, different price, balance or layout invalidates the preview", async () => {
+test("a changed item at the same price, different price, balance or layout blocks automatic payment", async () => {
   for (const change of [
     { goods: [0x333333, 0x112233] },
     { cost: 12344 },
@@ -112,10 +103,7 @@ test("a changed item at the same price, different price, balance or layout inval
   ]) {
     const s = payment({ change });
     await assert.rejects(s.execute(), /发生变化/);
-    assert.deepEqual(
-      s.log.map((e) => e[0]),
-      ["ask"],
-    );
+    assert.deepEqual(s.log, []);
   }
 });
 test("the session checks freshness and records the specific warehouse charge only once", async () => {
@@ -148,7 +136,7 @@ local("lost payment reply skips the entire chamber on resume, including role sca
   await assert.rejects(s.execute(), /设备断开/);
   assert.deepEqual(
     s.log.map((e) => e[0]),
-    ["ask", "save", "tap"],
+    ["save", "tap"],
   );
   const events = [];
   await run({
@@ -192,17 +180,6 @@ local("warehouse reads narrow ones with two readers and fails closed on disagree
 });
 // Synthetic ink regions and the local shute number templates are sufficient
 // to exercise the actual payment and post-payment branch without a device.
-function region(code, n, on = 0x27150c, off = 0xffffff) {
-  const width = n * 5,
-    height = (code.length / n) * 4,
-    data = [];
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const level = +code[Math.floor(y / 4) * n + Math.floor(x / 5)];
-      data.push(((x % 5) + 5 * (y % 4)) * 9 < level * 20 ? on : off);
-    }
-  return { width, height, data };
-}
 function warehouse(after = "48两250文") {
   const calls = [];
   const screen = { width: 1600, height: 900, data: Buffer.alloc(1600 * 900 * 4) };
@@ -278,10 +255,10 @@ local(
     assert.match(await f.buy(), /提货完成.*11两750文.*48两250文/);
     assert.deepEqual(
       f.calls.map(([k]) => k),
-      ["ask", "protect", "input"],
+      ["protect", "input"],
     );
-    assert.equal(f.calls[1][1].checkpoint, checkpoint);
-    assert.deepEqual(f.calls[2][1], [920, 709]);
+    assert.equal(f.calls[0][1].checkpoint, checkpoint);
+    assert.deepEqual(f.calls[1][1], [920, 709]);
   },
 );
 local("both silver icons, heading, payment label and price labels must all be present", () => {
@@ -298,6 +275,6 @@ local("a wrong post-payment balance stops with a pending review instead of payin
   await assert.rejects(f.buy(), /未确认提货后余额/);
   assert.deepEqual(
     f.calls.map(([k]) => k),
-    ["ask", "protect", "input"],
+    ["protect", "input"],
   );
 });

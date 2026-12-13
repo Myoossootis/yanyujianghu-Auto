@@ -60,6 +60,7 @@ let state,
   waiting = "",
   query = "",
   run = false,
+  launchText = "",
   paused = false,
   status = {},
   locationInfo,
@@ -234,7 +235,7 @@ function header() {
   $("#profiles").innerHTML =
     icon("user") +
     '<select aria-label="切换方案" id="profile" ' +
-    (run ? "disabled" : "") +
+    (run || launchText ? "disabled" : "") +
     ">" +
     state.profiles
       .map(
@@ -251,7 +252,7 @@ function header() {
     "</select>" +
     (run && view !== "home"
       ? btn("stop", "停止执行", "stop", "stop")
-      : btn("new", "新方案", "plus", "", run ? "disabled" : ""));
+      : btn("new", "新方案", "plus", "", run || launchText ? "disabled" : ""));
   $("#schedule").innerHTML = btn(
     "view:tune",
     p().scheduled ? "每天 " + p().at : "未启用定时",
@@ -516,15 +517,17 @@ function queue() {
         ? ""
         : btn("skip", cycling ? "移出本次循环" : "跳过当前", "", "", activeName ? "" : "disabled")) +
       btn("stop", "停止", "stop", "stop")
-    : state.checkpoints[p().id]
-      ? btn("discard", "放弃断点", "close") + btn("retry", "断点继续", "refresh", "primary")
-      : btn(
-          "start",
-          "开始执行" + (list.length ? "  ·  " + list.length + " 项" : ""),
-          "play",
-          "primary",
-          list.length ? "" : "disabled",
-        );
+    : launchText
+      ? btn("start", "等待游戏启动", "clock", "primary", "disabled")
+      : state.checkpoints[p().id]
+        ? btn("discard", "放弃断点", "close") + btn("retry", "断点继续", "refresh", "primary")
+        : btn(
+            "start",
+            "开始执行" + (list.length ? "  ·  " + list.length + " 项" : ""),
+            "play",
+            "primary",
+            list.length ? "" : "disabled",
+          );
 }
 function escortText() {
   const left = Math.max(0, Math.ceil((escort.until - Date.now()) / 1000));
@@ -601,39 +604,53 @@ window.setInterval?.(refreshTimes, 1000);
 function device() {
   if (!$("#device")) return;
   const loc = locationInfo;
+  const busy = run || launchText;
+  const label = launchText ? "启动中" : frame ? (run ? "接收画面" : "上次画面") : run ? "连接中" : "未连接";
   $("#device").innerHTML =
     '<div class="bar"><div class="title"><h2>MuMu 12</h2><small>:' +
     p().port +
     " · " +
     esc(p().channel === "TapTap" ? "TapTap" : "yuedong") +
     "</small></div>" +
-    tag(frame ? (run ? "接收画面" : "上次画面") : run ? "连接中" : "未连接", frame || run ? "" : "idle") +
+    tag(label, frame || busy ? "" : "idle") +
     "</div>" +
-    '<div class="preview">' +
-    (frame
-      ? '<img alt="上次采集的画面" data-do="photo" src="' + frame.url + '">'
-      : run
-        ? icon("refresh") + "<strong>正在连接 MuMu</strong><small>请保持角色停在游戏主界面</small>"
-        : icon("device") + "<strong>等待游戏画面</strong><small>进入角色主界面后，点击只读定位</small>") +
+    '<div class="preview" aria-live="polite">' +
+    (launchText
+      ? icon("refresh") + "<strong>" + esc(launchText) + "</strong><small>启动后请在模拟器内登录</small>"
+      : frame
+        ? '<img alt="上次采集的画面" data-do="photo" title="' +
+          frame.width +
+          " × " +
+          frame.height +
+          '" src="' +
+          frame.url +
+          '">' +
+          (loc?.ok
+            ? '<span class="mapLocation">' + esc(loc.map + " (" + loc.x + ", " + loc.y + ")") + "</span>"
+            : "")
+        : run
+          ? icon("refresh") + "<strong>正在连接 MuMu</strong><small>请保持角色停在游戏主界面</small>"
+          : icon("device") +
+            "<strong>等待游戏画面</strong><small>点击「启动游戏」即可打开 MuMu 和烟雨江湖</small>") +
     "</div>" +
-    '<section id="vitals" aria-label="角色状态"></section><div class="bar"><small>' +
-    esc(
-      loc?.ok
-        ? loc.map + "  (" + loc.x + ", " + loc.y + ")"
-        : frame
-          ? frame.width + " × " + frame.height
-          : "本地 ADB 连接",
-    ) +
-    "</small>" +
-    '<div class="deviceActions">' +
+    '<section id="vitals" aria-label="角色状态"></section><div class="bar"><div class="deviceActions">' +
+    (launchText
+      ? btn("cancelLaunch", "停止等待", "stop", "", 'title="停止等待，保留已打开的窗口"')
+      : btn(
+          "launch",
+          "启动游戏",
+          "play",
+          "",
+          run ? "disabled" : 'title="打开当前方案对应的 MuMu 和烟雨江湖"',
+        )) +
     btn(
       "recognize",
       "识别角色",
       "user",
       "",
-      run ? "disabled" : 'title="打开主角面板，读取门派、激发和备用轻功"',
+      busy ? "disabled" : 'title="打开主角面板，读取门派、激发和备用轻功"',
     ) +
-    btn("inspect", "只读定位", "pin", "", run ? "disabled" : "") +
+    btn("inspect", "只读定位", "pin", "", busy ? "disabled" : "") +
     "</div></div>";
   renderVitals();
 }
@@ -1063,8 +1080,8 @@ let editing,
   pointQuery = "";
 const confirmationHints = {
   九幽: "九幽将用当前队伍消耗本周挑战机会，快捷战斗后直接退出结算。休息可能产生客栈费用。",
-  购物: "购物需在场逐笔确认商品、数量和金额。",
-  商会: "商会需在场确认，货款另计。请在「货仓仓库」核对整批货物、花费和持有银两，再确认支付货款。",
+  购物: "按清单自动支付银两，不使用元宝。",
+  商会: "商会自动支付整批银两货款，费用另计，不下新订单。",
   收取资源: "收取资源需在场确认。这会收取已放置傀儡的产出。想让角色亲自采集，请选「采集」。",
 };
 function routeOrder(t) {
@@ -1867,7 +1884,7 @@ function chamberOption() {
     "付款提货" +
     icon("right") +
     "支付货款</span>" +
-    "<small>独立任务 · 整批提货，需在场核对实际货物和费用</small></label>"
+    "<small>独立任务 · 自动用银两整批提货，货款另计</small></label>"
   );
 }
 function shopSummary() {
@@ -2184,7 +2201,9 @@ function reviewNotice(discard = false) {
         ? "放弃进度后，请在游戏里核对运镖状态和报酬，避免再次接镖。"
         : trip.phase === "claiming"
           ? "已尝试领银，请先在游戏内核对。"
-          : "继续时仅核对本趟进度，不会重复派出。") +
+          : trip.phase === "confirming"
+            ? "可保留万青山的派镖回执。若已点过，请展开左侧运镖任务。继续时不会重复派出。"
+            : "继续时仅核对本趟进度，不会重复派出。") +
       "</div>"
     : pending?.current?.name === "运镖" && !discard
       ? '<div class="notice">本断点没有伙伴派出记录。若已另行完成，请放弃断点，避免再次接镖。</div>'
@@ -2197,7 +2216,7 @@ function reviewNotice(discard = false) {
     '<div class="notice"><strong>请在游戏内核对以下操作</strong><br>' +
     (discard
       ? "放弃断点会清除这些记录，重新执行时可能重复扣款或领取。"
-      : "上次已确认，结果未知。继续时会跳过这些操作，漏掉的项目请手动补做。") +
+      : "上次已记录操作，结果未知。继续时会跳过这些操作，漏掉的项目请手动补做。") +
     '<div class="choices">' +
     records.map(esc).join("<br>") +
     "</div></div>"
@@ -2442,6 +2461,29 @@ async function action(cmd) {
   const [k, s] = cmd.split(":"),
     i = Number(s),
     q = p().queue;
+  if (k === "cancelLaunch") return request("cancelLaunch");
+  if (
+    launchText &&
+    (["launch", "new", "start", "retry", "recognize", "inspect"].includes(k) ||
+      (k === "view" && s === "tune"))
+  )
+    return notify("正在启动游戏，请稍候");
+  if (k === "launch" && !run) {
+    launchText = "正在查找模拟器";
+    header();
+    queue();
+    device();
+    try {
+      const message = await request("launch");
+      if (!modal.open) notify(message);
+    } finally {
+      launchText = "";
+      header();
+      queue();
+      device();
+    }
+    return;
+  }
   if (k === "dismiss") {
     hide();
     return;
@@ -2560,14 +2602,15 @@ async function action(cmd) {
       throw err;
     }
     if (expired()) return;
-    if (!list.length) return notify("未找到运行中的实例，可手动填写端口");
+    if (!list.length) return notify("未找到 MuMu 实例，可手动填写端口");
     return show(
-      "选择正在运行的实例",
+      "选择 MuMu 实例",
       list
         .map(
           (x) =>
             '<div class="field">' +
             esc(x.name) +
+            (x.ready === false ? (x.running ? " · 启动中" : " · 未启动") : "") +
             btn("port:" + x.port, "端口 " + x.port, "device") +
             "</div>",
         )
@@ -2764,6 +2807,11 @@ async function action(cmd) {
   if (invalidated) notify("队列或设备已更改，请重新启用每日计划");
 }
 function event(e) {
+  if (e.type === "launch") {
+    launchText = e.text;
+    device();
+    return;
+  }
   if (e.type === "jiuyou") {
     (state.cooldowns[Schedule.cooldownKey(p())] ??= {})[Schedule.trial] = e.at;
     status.九幽 = { state: "current", text: e.settled ? "已退出结算" : "本周已记录 · 快捷战斗" };
@@ -2866,6 +2914,7 @@ function event(e) {
     }
   }
   if (e.type === "progress") {
+    scanText = "";
     escort = state.checkpoints[p().id]?.escort && e.name === "运镖" ? state.checkpoints[p().id].escort : null;
     waiting = "";
     activeName = e.name;

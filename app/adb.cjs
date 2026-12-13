@@ -1,30 +1,4 @@
 const net = require("node:net");
-const { execFile } = require("node:child_process");
-const fs = require("node:fs");
-const path = require("node:path");
-const { promisify } = require("node:util");
-
-async function discover() {
-  const roots = ["C:", "D:", "E:"].flatMap((d) =>
-    ["Program Files/Netease", "NetEase", "Program Files (x86)/Netease"].map((p) =>
-      path.join(d + "/", p, "MuMu Player 12"),
-    ),
-  );
-  for (const root of roots) {
-    const manager = path.join(root, "nx_main", "MuMuManager.exe");
-    if (!fs.existsSync(manager)) continue;
-    const { stdout } = await promisify(execFile)(manager, ["info", "-v", "all"], {
-      windowsHide: true,
-      timeout: 18000,
-    });
-    const data = JSON.parse(stdout.replace(/^\uFEFF/, ""));
-    const rows = data.adb_port ? [data] : Object.values(data);
-    return rows
-      .filter((i) => i.is_android_started && Number(i.adb_port) > 0)
-      .map((i) => ({ name: i.name || "MuMu " + i.index, port: Number(i.adb_port), index: Number(i.index) }));
-  }
-  return [];
-}
 function packet(command, a, b, body = "") {
   const data = Buffer.from(body);
   const header = Buffer.alloc(24);
@@ -163,6 +137,10 @@ function gamePackage(channel = "TapTap") {
 // Read the whole dump. Closing its pipe early can append a broken-pipe
 // diagnostic to an otherwise successful input acknowledgement on MuMu.
 const focus = "dumpsys window | grep 'mCurrentFocus=' | head -n 1";
+function focused(lines, pkg) {
+  const active = lines.find((line) => /^\s*mCurrentFocus=/.test(line));
+  return !!active?.split(/\s+/).some((token) => token.startsWith(pkg + "/"));
+}
 class Device {
   constructor(port, signal, read, channel) {
     this.pkg = gamePackage(channel);
@@ -172,8 +150,7 @@ class Device {
   }
   async check() {
     const lines = (await this.exec(focus + "; wm density")).toString().split(/\r?\n/);
-    const active = lines.find((line) => /^\s*mCurrentFocus=/.test(line));
-    if (!active?.split(/\s+/).some((token) => token.startsWith(this.pkg + "/")))
+    if (!focused(lines, this.pkg))
       throw Error("请核对方案中的游戏渠道，在所选 MuMu 内打开烟雨江湖并进入角色主界面");
     let physical;
     for (const line of lines) {
@@ -185,6 +162,13 @@ class Device {
       physical = dpi;
     }
     return physical;
+  }
+  async gameState() {
+    // The package comes exclusively from gamePackage's channel allowlist.
+    const lines = (await this.exec("pm path " + this.pkg + "; " + focus)).toString().split(/\r?\n/);
+    if (focused(lines, this.pkg)) return "active";
+    if (lines.some((line) => line.startsWith("package:"))) return "installed";
+    return lines.some((line) => /^\s*mCurrentFocus=/.test(line)) ? "missing" : "booting";
   }
   async frame() {
     const shot = decodeFrame(await this.exec("screencap"));
@@ -212,4 +196,4 @@ class Device {
     if (result.toString().trim() !== "YY_OK") throw Error("输入已中止，请检查游戏窗口和 ADB 权限");
   }
 }
-module.exports = { discover, readStream, decodeFrame, Device, packet, gamePackage };
+module.exports = { readStream, decodeFrame, Device, packet, gamePackage };

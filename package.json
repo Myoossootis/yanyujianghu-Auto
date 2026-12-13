@@ -1,7 +1,7 @@
 {
   "name": "yanyu-journey",
   "productName": "烟雨行记",
-  "version": "0.3.4",
+  "version": "0.3.6",
   "private": true,
   "main": "app/main.cjs",
   "scripts": {

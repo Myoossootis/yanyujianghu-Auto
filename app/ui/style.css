@@ -569,6 +569,16 @@ header {
   object-fit: contain;
   cursor: zoom-in;
 }
+.mapLocation {
+  position: absolute;
+  bottom: 7px;
+  left: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #112b27d9;
+  font-size: 12px;
+  pointer-events: none;
+}
 #vitals {
   display: grid;
   grid-template-columns: 1fr 1.3fr 0.65fr;
@@ -801,13 +811,15 @@ header {
   font-size: 13px;
 }
 .deviceActions {
-  display: flex;
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
   flex: none;
 }
 .deviceActions button {
   gap: 4px;
-  padding: 8px;
+  padding: 8px 2px;
 }
 .device .bar:last-child {
   gap: 4px;

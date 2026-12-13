@@ -5,8 +5,9 @@ const { setup, prepare } = require("../app/plans.cjs");
 const { initial, beginRun, nextSettings } = require("../app/state.cjs");
 const { Session } = require("../app/session.cjs");
 const { chooseEscort, selectPartner, waitAndCollect } = require("../app/escort.cjs");
-const { idle90, readRoster } = require("../app/escort-vision.cjs");
-const { createHost, configure } = require("../app/engine.cjs");
+const { idle90, readRoster, escortView } = require("../app/escort-vision.cjs");
+const { createHost, configure, run } = require("../app/engine.cjs");
+const { region } = require("./fixture.cjs");
 const local = existsSync(require("../app/shute.cjs").sourcePath) ? test : test.skip;
 // Synthetic number strokes, separate from the companion name template.
 const level = [
@@ -97,6 +98,91 @@ local(
       ["丙"],
     );
     assert(!page.some((r) => r.selected));
+  },
+);
+
+test("daytime reflections do not block the receipt, but real options, wrong text and other maps do", async () => {
+  const name = region(
+    "333332355310261045254440024545460525642001644554044532611333555452444150030352535505416556055555",
+    16,
+  );
+  const prefix = region(
+    "233330000253225102165030622565000130434036165065453353000243246333166065533553000242344235032167521233000240242253055036431524100364314245255133000000200000000001000000",
+    24,
+  );
+  const depot = { isSuccess: true, map: "洛阳", x: 33, y: 13 };
+  const button = (n) => ({
+    width: 211,
+    height: 58,
+    data: Array(211 * 58)
+      .fill(0)
+      .fill(0xffffff, 0, n),
+  });
+  const fields = [name, prefix, button(7), button(2)];
+  const box = (x) => ({ x, y: 0, zoom: 1 / 1.2 });
+  const c = {
+    对话框: { 名字: box(0), 行1: box(1), 按钮1: box(2), 按钮2: box(3) },
+    角色选择框: {},
+    v6: {
+      popup: { isDialogOpenedAsync: () => true },
+      api: { getMapXYAsync: () => depot, getEscortAsync: () => "掌柜" },
+    },
+  };
+  const view = escortView(c, { freeze() {}, getFrame() {}, getScreenAreaColors: (b) => fields[b.x] });
+  assert.deepEqual(await view.status(true), { state: "receipt" });
+  assert.equal(await view.status(), null);
+  assert.equal(await view.dialog(), "mission");
+  depot.y++;
+  assert.equal(await view.status(true), null);
+  depot.y--;
+  for (let i = 0; i < fields.length; i++) {
+    const previous = fields[i];
+    fields[i] = i < 2 ? button(0) : button(211 * 20);
+    assert.equal(await view.status(true), null);
+    fields[i] = previous;
+  }
+});
+
+test("resuming a saved dispatch checks the cached guild even when automatic scans are enabled", () => {
+  const state = initial(),
+    p = state.profiles[0];
+  p.queue = [{ name: "运镖", escortMode: "partner" }];
+  beginRun(state, "start", p);
+  const trip = state.checkpoints[p.id];
+  trip.escort = { phase: "confirming", name: "甲", until: 301000 };
+  trip.guild = "太乙教";
+  p.roleInfo = { guild: "极乐谷" };
+  assert.throws(() => beginRun(state, "resume", p), /门派/);
+  p.roleInfo.guild = trip.guild;
+  assert.deepEqual(beginRun(state, "resume", p), []);
+});
+
+local(
+  "a saved companion dispatch reaches its own screen checks before role scanning or navigation",
+  async () => {
+    const screen = { width: 1600, height: 900, data: Buffer.alloc(1600 * 900 * 4) };
+    const events = [];
+    const io = {
+      profile: {
+        queue: [{ name: "定位检查" }, { name: "运镖", escortMode: "partner" }],
+        pendingEscort: { name: "甲", phase: "confirming", until: Date.now() },
+      },
+      scan: "before",
+      resume: ["skip/定位检查"],
+      emit: (e) => events.push(e.type),
+      log() {},
+      sleep() {},
+      call(method) {
+        assert.equal(method, "frame");
+        return screen;
+      },
+    };
+    await assert.rejects(run(io), /展开左侧/);
+    assert.deepEqual(events, ["result", "progress"]);
+    io.profile.pendingEscort.phase = "done";
+    events.length = 0;
+    await run(io);
+    assert.deepEqual(events, ["result", "progress", "checkpoint", "result"]);
   },
 );
 
@@ -224,7 +310,8 @@ function fixture() {
       stage = "main";
       arrive = time + 300000;
     },
-    status() {
+    status(acceptReceipt) {
+      if (stage === "mission") return acceptReceipt ? { state: "receipt" } : null;
       return stage === "paid"
         ? { state: "", money: 30.325 }
         : time < arrive
@@ -320,10 +407,64 @@ test("late arrival, wrong payout menu and unchanged balance do not count as succ
   assert(!b.calls.includes("领银"));
   const c = fixture();
   const status = c.view.status;
-  c.view.status = () => (c.calls.includes("领银") ? { state: "", money: 20.029 } : status());
+  c.view.status = (allow) => (c.calls.includes("领银") ? { state: "", money: 20.029 } : status(allow));
   await assert.rejects(c.run(), /银两增加/);
   assert.equal(c.records.at(-1), "claiming");
   assert.equal(c.calls.filter((x) => x === "领银").length, 1);
+});
+test("a delayed receipt can be advanced once without reselecting or redispatching the partner", async () => {
+  const f = fixture(),
+    read = f.view.status;
+  f.h.sleep(1_300_000);
+  f.view.status = (allow) => {
+    if (f.calls.includes("发车")) return read(allow);
+    return allow ? { state: "receipt" } : null;
+  };
+  const start = f.now();
+  await waitAndCollect(f.h, f.view, () => {}, { name: "乙", phase: "confirming", until: 301000 }, f.now);
+  assert.deepEqual(f.calls, ["发车", "打开", "领银"]);
+  assert.deepEqual(f.records, ["running", "claiming", "done"]);
+  assert(f.now() >= start + 300000);
+});
+test("a manually dismissed receipt can transition to running despite an expired original estimate", async () => {
+  const f = fixture(),
+    read = f.view.status;
+  f.h.sleep(1_300_000);
+  const arrival = f.now() + 80_000;
+  let frames = 0;
+  f.view.status = (allow) => {
+    // A single receipt frame before a manual tap does not authorize a second tap.
+    if (!frames++) return { state: "receipt" };
+    return f.now() < arrival ? { state: "running", money: -1 } : read(allow);
+  };
+  await waitAndCollect(f.h, f.view, () => {}, { name: "乙", phase: "confirming", until: 301000 }, f.now);
+  assert.deepEqual(f.calls, ["打开", "领银"]);
+  assert.deepEqual(f.records, ["running", "claiming", "done"]);
+  assert(f.now() >= arrival && f.now() < arrival + 20000);
+});
+test("a stuck receipt does not cause repeated taps or let an underway checkpoint advance it", async () => {
+  for (const phase of ["confirming", "running"]) {
+    const f = fixture();
+    f.view.status = () => ({ state: "receipt" });
+    await assert.rejects(
+      waitAndCollect(f.h, f.view, () => {}, { name: "乙", phase, until: 301000 }, f.now),
+      /未重复派出/,
+    );
+    assert.deepEqual(f.calls, phase === "confirming" ? ["发车"] : []);
+    assert.deepEqual(f.records, []);
+  }
+});
+test("resuming an already timed-out running journey does not grant an unbounded new wait", async () => {
+  const f = fixture();
+  f.h.sleep(1_300_000);
+  f.view.status = () => ({ state: "running", money: -1 });
+  const start = f.now();
+  await assert.rejects(
+    waitAndCollect(f.h, f.view, () => {}, { name: "乙", phase: "running", until: 301000 }, f.now),
+    /等待超时/,
+  );
+  assert(f.now() - start < 1000);
+  assert.deepEqual(f.calls, []);
 });
 test("resume can collect a verified delivery, never dispatch or repeat a claim", async () => {
   for (const phase of ["running", "confirming", "claiming", "done"]) {

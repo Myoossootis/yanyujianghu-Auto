@@ -2,7 +2,8 @@ const { app, BrowserWindow, ipcMain, nativeImage, dialog, Menu } = require("elec
 const fs = require("node:fs"),
   path = require("node:path");
 const { Session } = require("./session.cjs");
-const { discover, Device } = require("./adb.cjs");
+const { Device } = require("./adb.cjs");
+const { discover, launchGame } = require("./mumu.cjs");
 const { createReader } = require("./vitals.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
 const Dungeons = require("./ui/dungeons.js");
@@ -46,7 +47,7 @@ app.commandLine.appendSwitch("disable-http-cache");
 app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
 app.setName("烟雨行记");
 if (!app.requestSingleInstanceLock()) app.quit();
-let win, state, session, clock;
+let win, state, session, clock, launching;
 function emit(message) {
   if (win && !win.isDestroyed()) win.webContents.send("event", message);
 }
@@ -97,6 +98,7 @@ async function pollVitals() {
   if (
     offline ||
     session ||
+    launching ||
     polling ||
     !win?.isVisible() ||
     win.isMinimized() ||
@@ -110,12 +112,46 @@ async function pollVitals() {
     await device.check();
     if (session || p !== profile()) return;
     const shot = await device.frame();
-    if (!session && p === profile() && showVitals(shot, p)) preview(shot, undefined, true);
+    if (!session && !launching && p === profile() && showVitals(shot, p)) preview(shot, undefined, true);
   } catch {
     // MuMu may be closed or showing another app. Leave the dated sample in place.
   } finally {
     device.close();
     polling = null;
+  }
+}
+async function openGame() {
+  if (offline) throw Error("离线检查不会启动模拟器");
+  if (launching || session) throw Error("请等待当前操作结束");
+  const p = profile();
+  const controller = (launching = new AbortController());
+  const progress = (text) => emit({ type: "launch", text });
+  polling?.close();
+  try {
+    progress("正在查找模拟器");
+    const message = await launchGame(p, progress, controller.signal);
+    const device = new Device(p.port, controller.signal, undefined, p.channel);
+    try {
+      await device.check();
+      const shot = await device.frame();
+      showVitals(shot, p);
+      preview(shot, undefined, true);
+    } catch {
+      controller.signal.throwIfAborted();
+      lastVitals = 0;
+      log("游戏已启动，暂未获取预览，请进入角色后点只读定位", "warn");
+    } finally {
+      device.close();
+    }
+    log(message + " · " + p.channel + " · 端口 " + p.port, "ok");
+    return message;
+  } catch (err) {
+    if (controller.signal.aborted) return "已停止等待，已打开的窗口会保留";
+    log("启动游戏 · " + err.message, "error");
+    throw err;
+  } finally {
+    launching = null;
+    progress("");
   }
 }
 function preview({ data, width, height }, area, idle = false) {
@@ -133,6 +169,7 @@ function preview({ data, width, height }, area, idle = false) {
   emit({ type: "frame", width, height, url, area, idle });
 }
 function start(mode) {
+  if (launching) throw Error("正在启动游戏，请稍候");
   const mockRole = offline && !liveCheck && mode === "recognize";
   if (offline && !mockRole && mode !== (liveCheck ? "inspect" : "fixture"))
     throw Error(liveCheck ? "窗口验证只允许定位检查" : "离线检查不会连接设备");
@@ -260,7 +297,7 @@ function start(mode) {
         if (e.point) {
           pending.review ??= {};
           (pending.review[e.point] ??= []).push(e.label);
-          log("已确认操作 · " + e.label);
+          log((e.name === "收取资源" ? "已确认操作" : "已记录付款操作") + " · " + e.label);
         } else if (pending.review) {
           delete pending.review[e.checkpoint];
         }
@@ -376,8 +413,13 @@ async function handle(method, arg) {
   }
   if (method === "answer") return session?.answer(arg);
   if (session) throw Error("请先停止当前任务");
+  if (method === "launch") return openGame();
+  if (method === "cancelLaunch") return launching?.abort();
   if (method === "save") {
     const next = nextSettings(state, arg);
+    const target = next.profiles.find((p) => p.id === next.active);
+    if (launching && (next.active !== state.active || cooldownKey(target) !== cooldownKey(profile())))
+      throw Error("启动期间不能切换方案或设备");
     if (!offline) save(data, next);
     const before = profile();
     state = next;
@@ -464,6 +506,7 @@ app.whenReady().then(() => {
   });
   win.on("close", () => {
     clearInterval(clock);
+    launching?.abort();
     polling?.close();
     session?.finish("stopped");
   });
@@ -485,7 +528,7 @@ app.whenReady().then(() => {
   if (!offline)
     clock = setInterval(() => {
       const now = new Date();
-      if (!due(state, now)) {
+      if (launching || !due(state, now)) {
         void pollVitals();
         return;
       }

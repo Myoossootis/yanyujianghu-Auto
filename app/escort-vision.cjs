@@ -117,7 +117,13 @@ function tracking(c, h) {
   }
   return "";
 }
-async function dialogKind(c, h) {
+function buttonText(sig, zoom) {
+  // The map remains visible beneath a receipt. A few cream highlights
+  // (7 and 2 pixels in a daytime depot) are not dialog options.
+  const k = zoom * 1.2;
+  return !!sig && sig.count >= 40 * k * k && sig.w >= 12 * k && sig.h >= 10 * k;
+}
+async function dialogKind(c, h, receiptOnly = false) {
   const { v6: v, 对话框: d } = c;
   if (!(await v.popup.isDialogOpenedAsync(h))) return "";
   const who = shape(mask(h, d.名字, brown), 16, 6);
@@ -129,7 +135,8 @@ async function dialogKind(c, h) {
   if (matches(claim, patterns.reward) && matches(prefix, patterns.thanks, 1.18)) return "reward";
   const a = shape(first, 24, 7),
     b = shape(second, 24, 7);
-  if (a || b) {
+  if (buttonText(a, d.按钮1.zoom) || buttonText(b, d.按钮2.zoom)) {
+    if (receiptOnly) return "other";
     const leave = await v.image.zdjl.recognizeAsync(h, d.按钮3, c.ImageSet.DialogButton);
     if (
       leave?.data === "离开" &&
@@ -140,7 +147,8 @@ async function dialogKind(c, h) {
       return "choice";
     return "other";
   }
-  if (matches(prefix, patterns.mission) || (await v.api.getEscortAsync(h))) return "mission";
+  if (matches(prefix, patterns.mission) || (!receiptOnly && (await v.api.getEscortAsync(h))))
+    return "mission";
   return "other";
 }
 function atDepot(pos) {
@@ -158,9 +166,15 @@ function escortView(c, h) {
   return {
     dialog: () => frame(h, () => dialogKind(c, h)),
     roster: () => frame(h, () => readRoster(c, h)),
-    status: () =>
+    status: (acceptReceipt = false) =>
       frame(h, async () => {
-        if ((await v.popup.isDialogOpenedAsync(h)) || !(await v.popup.isInMainAsync(h))) return null;
+        if (acceptReceipt) {
+          const kind = await dialogKind(c, h, true);
+          if (kind === "mission")
+            return atDepot(await v.api.getMapXYAsync(h, 160)) ? { state: "receipt" } : null;
+          if (kind) return null;
+        } else if (await v.popup.isDialogOpenedAsync(h)) return null;
+        if (!(await v.popup.isInMainAsync(h))) return null;
         if (!atDepot(await v.api.getMapXYAsync(h, 160))) return null;
         const state = tracking(c, h);
         return { state, money: state === "running" ? -1 : await v.api.getMoneyAsync(h, 250) };

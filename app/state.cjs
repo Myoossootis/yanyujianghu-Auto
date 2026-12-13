@@ -222,7 +222,7 @@ function beginRun(state, mode, p, now = new Date()) {
   Dungeons.validate(p.queue);
   if (
     mode === "resume" &&
-    !scanMode(p, mode) &&
+    (pending.escort || !scanMode(p, mode)) &&
     pending.guild &&
     pending.guild !== (p.roleInfo?.guild || "无")
   )

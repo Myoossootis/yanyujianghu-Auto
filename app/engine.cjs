@@ -7,7 +7,7 @@ const { roundTotal } = require("./training.cjs");
 const { withTaskOptions } = require("./task-options.cjs");
 const Dungeons = require("./ui/dungeons.js");
 const { weekly, scene } = require("./jiuyou-flow.cjs");
-const { chamber, chamberScreen } = require("./chamber.cjs");
+const { chamber, chamberScreen, wen } = require("./chamber.cjs");
 const Schedule = require("./ui/schedule.js");
 const { crop, changedPixels } = require("./ink.cjs");
 function createHost(io) {
@@ -123,7 +123,7 @@ function protect(host, action, item, label) {
 function excludeAttempts(action, resume, log) {
   const prefix = "attempt/" + action.name + "/" + action.id + "/";
   if (action.name === "商会" && resume.has(prefix + "付款")) {
-    log("商会 · 上次已确认付款，请核对银两及货物，本次不再支付");
+    log("商会 · 上次已记录付款操作，请核对银两及货物，本次不再支付");
     return true;
   }
   if (action.name === "收取资源" && resume.has(prefix + "领取")) {
@@ -169,7 +169,7 @@ async function checkPurchase(c, host, exec, action, item, balance, unitPrice) {
 
   // Compare the selected item's detail pane, excluding the scrolling list,
   // quantity controls and button animations. Price alone cannot identify it.
-  const { 主体, 购买, 添加 } = c.购物框;
+  const { 主体, 购买, 添加, 价格 } = c.购物框;
   const area = { x: 购买.x, y: 主体.y, width: 购买.width, height: 添加.y - 主体.y };
   async function sample() {
     host.freeze(true);
@@ -177,26 +177,17 @@ async function checkPurchase(c, host, exec, action, item, balance, unitPrice) {
       const frame = host.getFrame(true);
       if (!(await v.popup.isShopOpenedAsync(host))) host.stop("未识别到商店，已取消购买");
       if ((await exec._isGoldAsync(host)) !== false) host.stop("无法确认使用银两，已取消购买");
-      const total = await v.api.getPriceAsync(host, 150);
-      if (!Number.isFinite(total) || Math.round(total * 1000) !== cost)
-        host.stop("商品总价与计划不符，已取消购买");
+      // Require an explicit silver unit, even when the gold icon is absent.
+      const total = wen(v.api._getPrice(host.getScreenAreaColors(价格), 价格.zoom));
+      if (total !== cost) host.stop("商品币种或总价与计划不符，已取消购买");
       return crop(frame, area).data;
     } finally {
       host.freeze(false);
     }
   }
   const before = await sample();
-  const accepted = host.rpc("ask", {
-    title: "确认购买 · " + action.map + " " + action.placeName,
-    text: `计划购买${name} × ${number}，共 ${cost / 1000} 两。请核对高亮处的商品及下方数量、总价，画面不符请取消。`,
-    area,
-    useLastFrame: true,
-  });
-  if (accepted !== true) host.stop("已取消购买");
-  if (changedPixels(before, await sample(), 0.003)) {
-    host.sleep(200);
-    if (changedPixels(before, await sample(), 0.003)) host.stop("确认期间商品发生变化，已取消购买");
-  }
+  host.sleep(200);
+  if (changedPixels(before, await sample(), 0.003)) host.stop("商品发生变化，已取消购买");
   protect(
     host,
     action,
@@ -457,6 +448,12 @@ async function dungeonStep(c, a, profile, execute) {
 }
 async function perform(c, host, a, io) {
   const v = c.v6;
+  // The saved journey can still be on the dispatch receipt. Its own
+  // two-frame depot check handles both the dialog and the main screen.
+  if (a.name === "运镖" && io.profile.pendingEscort) {
+    await escortStep(c, host, io, a);
+    return "已核对伙伴运镖进度";
+  }
   if (a.name === "九幽" || a.name === "商会") {
     if (v.role.jump.type === v.const.speed.escort) v.role.jump.type = v.const.speed.walk;
     syncJumpRouting(v);
@@ -475,10 +472,6 @@ async function perform(c, host, a, io) {
   if (a.name === "世界地图巡检" || a.name === "收取资源") {
     await world(c, host, a);
     return "已确认返回主界面";
-  }
-  if (a.name === "运镖" && io.profile.pendingEscort) {
-    await escortStep(c, host, io, a);
-    return "已核对伙伴运镖进度";
   }
   if (a.name === "打野" || a.name === "乙型傀儡" || a.dungeonCount) {
     const pending = io.profile.pendingRound;
@@ -569,7 +562,8 @@ async function run(io) {
   const onlyWeekly = enabled.length === 1 && enabled[0].name === "九幽";
   const skipScan =
     io.scan === "before" &&
-    (((onlyWeekly || p.pendingTrial) && Schedule.attempted(io.cooldowns)) ||
+    (p.pendingEscort ||
+      ((onlyWeekly || p.pendingTrial) && Schedule.attempted(io.cooldowns)) ||
       ((p.pendingTrial || enabled[0]?.name === "九幽") && (await scene(c, host))) ||
       ((p.pendingChamber || enabled[0]?.name === "商会") &&
         (io.resume?.some((id) => id.startsWith("attempt/商会/")) ||

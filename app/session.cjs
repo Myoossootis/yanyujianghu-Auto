@@ -80,6 +80,7 @@ class Session {
           break;
         case "checkpoint":
           if (this.profile.pendingRound?.name === msg.name) delete this.profile.pendingRound;
+          if (msg.name === "运镖" && !msg.point) delete this.profile.pendingEscort;
           this.resume.add(msg.checkpoint);
           if (msg.cd) this.cooldowns[msg.id] = msg.cd;
           break;

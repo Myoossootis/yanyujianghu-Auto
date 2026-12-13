@@ -305,7 +305,7 @@ test("a scheduled profile cannot silently change devices through a save", () => 
 });
 
 // Exercise the renderer event handlers with an in-memory view, no Electron profile or device.
-async function viewModel(tasks = [], queue) {
+async function viewModel(tasks = [], queue, launch) {
   let state = initial();
   if (queue) state.profiles[0].queue = queue;
   state.profiles.push({ ...structuredClone(state.profiles[0]), id: 2, name: "B" });
@@ -327,6 +327,7 @@ async function viewModel(tasks = [], queue) {
   };
   let finishDiscovery;
   const request = async (method, arg) => {
+    if (launch && ["launch", "cancelLaunch"].includes(method)) return launch(method);
     if (method === "init") return { state: structuredClone(state), tasks, guilds: ["无"], jumps: [] };
     if (method === "save") {
       state = nextSettings(state, structuredClone(arg));
@@ -537,12 +538,12 @@ test("editing and starting show the same purchase estimate and attended steps", 
   ]);
   const dialog = node("#modal");
   await ui.action("edit:0");
-  assert.match(dialog.innerHTML, /购物需在场逐笔确认/);
+  assert.match(dialog.innerHTML, /按清单自动支付银两，不使用元宝/);
   assert.equal(node("#pointSummary").textContent, "已选 2 项 · 预计 0.425 两");
   await ui.action("dismiss");
   await ui.action("start");
   assert.match(dialog.innerHTML, /购物 · 2 项明细 · 全单预计 0\.425 两/);
-  assert.match(dialog.innerHTML, /购物需在场逐笔确认/);
+  assert.match(dialog.innerHTML, /按清单自动支付银两，不使用元宝/);
   assert.match(dialog.innerHTML, /收取资源需在场确认/);
   assert.match(dialog.innerHTML, /钓鱼 · 鱼饵 &lt;5&gt;/);
   assert.match(dialog.innerHTML, /副本 · 一次/);
@@ -613,6 +614,40 @@ test("switching plans restores the original port and leaves the other schedule i
   assert.match(node("#controls").innerHTML, /data-do="retry"/);
 });
 
+test("launch locks duplicate actions without starting a queue, then restores the resume button", async () => {
+  const calls = [];
+  const job = Promise.withResolvers();
+  const { ui, node } = await viewModel([], [], (method) => {
+    calls.push(method);
+    if (method === "cancelLaunch") job.resolve("已停止等待");
+    return job.promise;
+  });
+  ui.event({ type: "stopped", checkpoints: { 1: { id: 1, points: ["skip/运镖"] } } });
+  const launch = ui.action("launch");
+  ui.event({ type: "launch", text: "等待安卓就绪" });
+  assert.match(node("#device").innerHTML, /等待安卓就绪.*停止等待/s);
+  assert.match(node("#profiles").innerHTML, /id="profile" disabled/);
+  assert.match(node("#controls").innerHTML, /disabled/);
+  await ui.action("launch");
+  await ui.action("start");
+  await ui.action("cancelLaunch");
+  await launch;
+  assert.deepEqual(calls, ["launch", "cancelLaunch"]);
+  assert.match(node("#device").innerHTML, /启动游戏/);
+  assert.match(node("#controls").innerHTML, /断点继续/);
+  ui.event({ type: "start" });
+  await ui.action("launch");
+  assert.equal(calls.length, 2);
+});
+test("a failed launch restores the game button and keeps the existing plan", async () => {
+  const { ui, node, saved } = await viewModel([], [], () => {
+    throw Error("未安装");
+  });
+  const original = structuredClone(saved());
+  await assert.rejects(ui.action("launch"), /未安装/);
+  assert.match(node("#device").innerHTML, /data-do="launch"/);
+  assert.deepEqual(saved(), original);
+});
 test("delayed discovery must not replace an active input confirmation", async () => {
   const { ui, finish, node } = await viewModel();
   await ui.action("view:tune");
@@ -622,5 +657,5 @@ test("delayed discovery must not replace an active input confirmation", async ()
   finish();
   await discovery;
   assert.match(node("#modal").innerHTML, /确认收取资源/);
-  assert.doesNotMatch(node("#modal").innerHTML, /选择正在运行的实例/);
+  assert.doesNotMatch(node("#modal").innerHTML, /选择 MuMu 实例/);
 });

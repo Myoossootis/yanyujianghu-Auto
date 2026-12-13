@@ -624,6 +624,20 @@ module.exports = async function testDesktop(win) {
     await click("start");
     assert.match(await run(() => document.querySelector("#modal").innerText), /伙伴运镖/);
     await click("dismiss");
+    const resumed = await run(() => {
+      const info = { name: "甲", phase: "confirming", until: Date.now() - 600000 };
+      const saved = state.checkpoints;
+      state.checkpoints = { [p().id]: { escort: info, current: { name: "运镖" } } };
+      const notice = reviewNotice();
+      event({ type: "start", mode: "resume", scan: "before" });
+      event({ type: "progress", name: "运镖", point: "洛阳 33 13", index: 0, total: 1 });
+      event({ type: "escort", info: { ...info, phase: "running", until: Date.now() + 300000 } });
+      const summary = document.querySelector("#summary").innerText;
+      event({ type: "end", checkpoints: saved });
+      return { notice, summary };
+    });
+    assert.match(resumed.notice, /派镖回执.*不会重复派出/);
+    assert.match(resumed.summary, /甲.*预计.*后送达/);
     await click("edit:" + index);
     await click("escort:self");
     await input('[data-setting="escortMarkUp"]', 90);
@@ -740,7 +754,7 @@ module.exports = async function testDesktop(win) {
     await pickTask("商会");
     assert.match(
       await run(() => document.querySelector("#modal").innerText),
-      /商会需在场确认.*货仓仓库.*整批货物.*支付货款/,
+      /商会自动支付整批银两货款.*不下新订单/,
     );
     assert.equal(await run(() => document.querySelectorAll("#taskMode, #pickAll").length), 0);
     await click("remove:" + baseline.length);
@@ -770,7 +784,9 @@ module.exports = async function testDesktop(win) {
     const text = await run(() => document.querySelector("#modal").innerText);
     assert.match(text, /购物 · 1 项明细 · 全单预计.*两/);
     assert.match(text, /商会 · 洛阳（31，12） · 商会驻使 · 付款提货/);
-    assert.match(text, /商会需在场确认，货款另计/);
+    assert.match(text, /商会自动支付整批银两货款，费用另计/);
+    assert.match(text, /按清单自动支付银两，不使用元宝/);
+    assert.doesNotMatch(text, /逐笔确认|商会需在场/);
     await click("dismiss");
 
     // Restore the ordinary list after an empty edit, and preserve disabled state and order.
@@ -954,7 +970,23 @@ module.exports = async function testDesktop(win) {
     await run(() => [...document.querySelectorAll("#queue [data-toggle]")].map((el) => el.checked)),
     [true, false, false],
   );
-  if (scene === "smoke") await shot();
+  if (scene === "smoke") {
+    await shot();
+    const actions = await run(() =>
+      [...document.querySelectorAll(".deviceActions button")].map((el) => ({
+        label: el.innerText.trim(),
+        fits: el.scrollWidth <= el.clientWidth + 1,
+      })),
+    );
+    assert.deepEqual(
+      actions.map((x) => x.label),
+      ["启动游戏", "识别角色", "只读定位"],
+    );
+    assert(actions.every((x) => x.fits));
+    await click("launch");
+    assert.match(await run(() => document.querySelector("#toast").textContent), /离线检查不会启动模拟器/);
+    await ready('[data-do="launch"]:enabled');
+  }
   await run(() => window.desk.request("run", "fixture"));
   await ready(".preview img");
   await ready(".row .tag");

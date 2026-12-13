@@ -1,5 +1,5 @@
 const { setup } = require("../app/plans.cjs");
-function synthetic(width = 1920, height = 1080, xy = "(12,23)") {
+function synthetic(width = 1920, height = 1080, xy = "(12,23)", price = "") {
   const s = setup({ getStorage() {}, setStorage() {} });
   s.phone.setScreen({ width, height, left: 0, right: 0, top: 0, bottom: 0, densityDpi: 240 });
   const data = Buffer.alloc(width * height * 4);
@@ -23,6 +23,11 @@ function synthetic(width = 1920, height = 1080, xy = "(12,23)") {
   }
   paint(s.上侧.加号, [s.ImageSet.SpecIcon.加号]);
   paint(s.右侧.城市, [s.ImageSet.Map.成都]);
+  if (price)
+    paint(
+      s.购物框.价格,
+      [...price].map((key) => s.ImageSet.Price[key]),
+    );
   paint(
     s.右侧.坐标,
     [...xy].map((k) => s.ImageSet.XY[k]),
@@ -112,4 +117,16 @@ function roleDevice() {
   }
   return { check() {}, frame: () => current, input };
 }
-module.exports = { synthetic, rolePanels, roleDevice };
+// In-memory glyph masks for dialog tests. No device captures are stored.
+function region(code, n, on = 0x27150c, off = 0xffffff) {
+  const width = n * 5,
+    height = (code.length / n) * 4,
+    data = [];
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const level = +code[Math.floor(y / 4) * n + Math.floor(x / 5)];
+      data.push(((x % 5) + 5 * (y % 4)) * 9 < level * 20 ? on : off);
+    }
+  return { width, height, data };
+}
+module.exports = { synthetic, rolePanels, roleDevice, region };

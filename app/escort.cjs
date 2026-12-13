@@ -50,23 +50,34 @@ function record(h, info) {
   return info;
 }
 async function waitAndCollect(h, view, log, pending, now = Date.now) {
-  const { name, phase, until } = pending;
+  const { name, phase, until: savedUntil } = pending;
   if (phase === "done") return;
   if (phase === "claiming") throw Error("上次已尝试领取报酬，请核对银两和伙伴归队状态，未重复领取或接镖");
   if (
     !["confirming", "running"].includes(phase) ||
-    !Number.isSafeInteger(until) ||
-    until > now() + travel + 60_000
+    !Number.isSafeInteger(savedUntil) ||
+    savedUntil > now() + travel + 60_000
   )
     throw Error("运镖断点无效，请核对游戏内的运镖状态");
-  const active = () =>
+  const active = (acceptReceipt = false) =>
     stable(
       h,
-      view.status,
-      (s) => ["ready", "running"].includes(s?.state),
-      "请在洛阳 (33, 13) 展开左侧运镖任务，确认伙伴已出发或已送达，再从断点继续",
+      () => view.status(acceptReceipt),
+      (s) => ["ready", "running"].includes(s?.state) || (acceptReceipt && s?.state === "receipt"),
+      "请在洛阳 (33, 13) 保留万青山的派镖回执，或展开左侧运镖任务后从断点继续，未重复派出",
     );
-  let state = await active();
+  // The user may already have dismissed the receipt. Only a confirming
+  // checkpoint may advance that dialog, once, and never pick another partner.
+  let state = await active(phase === "confirming");
+  if (state.state === "receipt") {
+    log("已核对万青山的派镖回执");
+    view.depart();
+    h.sleep(1400);
+    state = await active();
+  }
+  // Confirmation may predate the actual departure by minutes. Give the
+  // first verified journey its full window, without extending running retries.
+  const until = phase === "confirming" && state.state === "running" ? now() + travel : savedUntil;
   if (state.state === "running") {
     record(h, { phase: "running", name, until });
     log(
@@ -124,14 +135,10 @@ async function chooseEscort(h, view, log, partner, now = Date.now) {
   log("已核对 " + name + " · 90 级 · 未出战");
   // Persist before the irreversible input. A resumed worker only observes
   // the existing mission and can never repeat selection or confirmation.
-  record(h, { phase: "confirming", name, until: now() + travel });
+  const pending = record(h, { phase: "confirming", name, until: now() + travel });
   view.confirm(y);
   h.sleep(800);
-  await stable(h, view.dialog, (s) => s === "mission", "未确认万青山的派镖回执，请核对游戏状态，未重复派出");
-  view.depart();
-  const until = now() + travel;
-  h.sleep(1400);
-  await waitAndCollect(h, view, log, { phase: "confirming", name, until }, now);
+  await waitAndCollect(h, view, log, pending, now);
   return true;
 }
 async function escortStep(c, h, io, action, execute) {
