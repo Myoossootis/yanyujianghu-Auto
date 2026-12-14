@@ -1,5 +1,5 @@
 const { setup } = require("../app/plans.cjs");
-function synthetic(width = 1920, height = 1080, xy = "(12,23)", price = "") {
+function synthetic(width = 1920, height = 1080, xy = "(12,23)", price = "", city = "成都") {
   const s = setup({ getStorage() {}, setStorage() {} });
   s.phone.setScreen({ width, height, left: 0, right: 0, top: 0, bottom: 0, densityDpi: 240 });
   const data = Buffer.alloc(width * height * 4);
@@ -22,7 +22,7 @@ function synthetic(width = 1920, height = 1080, xy = "(12,23)", price = "") {
     }
   }
   paint(s.上侧.加号, [s.ImageSet.SpecIcon.加号]);
-  paint(s.右侧.城市, [s.ImageSet.Map.成都]);
+  paint(s.右侧.城市, [s.ImageSet.Map[city] || s.ImageSet.MapExt[city]]);
   if (price)
     paint(
       s.购物框.价格,

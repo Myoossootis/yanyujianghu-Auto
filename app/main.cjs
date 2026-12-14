@@ -4,6 +4,7 @@ const fs = require("node:fs"),
 const { Session } = require("./session.cjs");
 const { Device } = require("./adb.cjs");
 const { discover, launchGame } = require("./mumu.cjs");
+const { enterGame } = require("./entry.cjs");
 const { createReader } = require("./vitals.cjs");
 const { catalog, setup, prepare } = require("./plans.cjs");
 const Dungeons = require("./ui/dungeons.js");
@@ -133,23 +134,20 @@ async function openGame() {
   polling?.close();
   try {
     progress("正在查找模拟器");
-    const message = await launchGame(p, progress, controller.signal);
+    await launchGame(p, progress, controller.signal);
     const device = new Device(p.port, controller.signal, undefined, p.channel);
     try {
-      await device.check();
-      const shot = await device.frame();
-      showVitals(shot, p);
-      preview(shot, undefined, true);
-    } catch {
-      controller.signal.throwIfAborted();
-      lastVitals = 0;
-      log("游戏已启动，暂未获取预览，请进入角色后点只读定位", "warn");
+      const message = await enterGame(device, p, progress, controller.signal, (shot) => {
+        showVitals(shot, p);
+        preview(shot, undefined, true);
+      });
+      log(message + " · " + p.channel + " · 端口 " + p.port, "ok");
+      return message;
     } finally {
       device.close();
     }
-    log(message + " · " + p.channel + " · 端口 " + p.port, "ok");
-    return message;
   } catch (err) {
+    lastVitals = 0;
     if (controller.signal.aborted) return "已停止等待，已打开的窗口会保留";
     log("启动游戏 · " + err.message, "error");
     if (err.instances) return { instances: err.instances };

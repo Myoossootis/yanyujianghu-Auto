@@ -167,6 +167,57 @@ for (const w of [1280, 1600, 1920])
     assert.equal(loc.length, 2);
     for (const { info } of loc) assert.deepEqual([info.map, info.x, info.y], ["成都", 12, 23]);
   });
+function snowCave(width) {
+  const shot = synthetic(width, (width * 9) / 16, "(3,2)", "", "山洞");
+  const pixels = new Uint32Array(shot.data.buffer, shot.data.byteOffset, width * shot.height);
+  const k = width / 1600;
+  // Tiny terrain glyph mask, independent of the native map and digit masks.
+  const label = [
+    ".#########........#######.",
+    ".....##........#..#.....##",
+    "###########.......#.......",
+    ".#.#.#.##.#.......#######.",
+    ".....#............#.......",
+    "...#...##......#..#.###..#",
+    "..#....###........#.#.##.#",
+    "..########........#.#....#",
+    "..#......#........#.###..#",
+    "..########.....#..#......#",
+    ".........#........#......#",
+    "..#......#................",
+  ];
+  for (let y = Math.floor(400 * k); y < 442 * k; y++) {
+    for (let x = Math.floor(1480 * k); x < 1566 * k; x++) {
+      const bit = label[Math.floor((y / k - 410) / 2)]?.[Math.floor((x / k - 1498) / 2)];
+      pixels[y * width + x] = bit === "#" ? 0xff573e26 : 0xffe8d9c3;
+    }
+  }
+  return shot;
+}
+local("the snow terrain resolves 山洞 (3,2) on both frames without a previous route", async () => {
+  for (const width of [1280, 1600, 1920]) {
+    const { io, events, inputs } = fixture(snowCave(width), ["定位检查"]);
+    await run(io);
+    const positions = events
+      .filter((e) => e.type === "location")
+      .map(({ info }) => [info.map, info.x, info.y]);
+    assert.deepEqual(positions, [
+      ["长白山熊洞", 3, 2],
+      ["长白山熊洞", 3, 2],
+    ]);
+    assert.deepEqual(inputs, []);
+  }
+});
+local("an ambiguous cave or a lost terrain label never inherits the first frame's guess", async () => {
+  const blank = synthetic(1600, 900, "(3,2)", "", "山洞");
+  for (const first of [blank, snowCave(1600)]) {
+    const { io, inputs } = fixture(first, ["世界地图巡检"]);
+    let n = 0;
+    io.call = (k, d) => (k === "frame" ? (++n < 3 ? first : blank) : inputs.push(d));
+    await assert.rejects(run(io), /同名山洞/);
+    assert.deepEqual(inputs, []);
+  }
+});
 local("blank image, motion and portrait never tap", async () => {
   const shot = synthetic(),
     other = synthetic(1920, 1080, "(13,23)");

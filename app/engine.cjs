@@ -9,7 +9,7 @@ const Dungeons = require("./ui/dungeons.js");
 const { weekly, scene } = require("./jiuyou-flow.cjs");
 const { chamber, chamberScreen, wen } = require("./chamber.cjs");
 const Schedule = require("./ui/schedule.js");
-const { crop, changedPixels } = require("./ink.cjs");
+const { crop, changedPixels, mask, shape, matches, offset } = require("./ink.cjs");
 function createHost(io) {
   let current,
     stamp = 0,
@@ -234,6 +234,40 @@ function configure(c, host, profile, frame, io) {
   syncJumpRouting(v);
   return rect;
 }
+// Three different maps share the title 山洞. On a fresh run shute has
+// no preceding travel step to disambiguate them. Read the terrain label,
+// which stays visible even after the bear has been defeated.
+function caveMap(c, host, pos) {
+  const maps = c.v6.maps;
+  const candidates = maps.getMapNamesByDisplayName("山洞").filter((name) => {
+    const map = maps.mapData[name];
+    return map?.arr[pos.x]?.[pos.y] > 0;
+  });
+  if (candidates.length === 1) return candidates[0];
+  if (!candidates.includes("长白山熊洞")) return null;
+  const box = offset(c.右侧.图标, 76, 3, 78, 36);
+  for (const cut of [115, 130, 145]) {
+    const text = shape(
+      mask(host, box, (r) => r < cut),
+      12,
+      6,
+    );
+    if (
+      !text ||
+      text.w < box.width * 0.53 ||
+      text.w > box.width * 0.81 ||
+      text.h < box.height * 0.47 ||
+      text.h > box.height * 0.85
+    )
+      continue;
+    if (
+      matches(text, "359520207557677970007552022500205522355950005555355550205525200050002002", 1.55) ||
+      matches(text, "699970207559979992007559325520505559399970005599399950505559255550022005", 1.55)
+    )
+      return "长白山熊洞";
+  }
+  return null;
+}
 async function locate(c, host, io) {
   const v = c.v6;
   host.freeze(true);
@@ -241,6 +275,11 @@ async function locate(c, host, io) {
     const frame = host.getFrame(true);
     const main = (await v.popup.isInMainAsync(host)) && !(await v.popup.isDialogOpenedAsync(host));
     const pos = main ? await v.api.getMapXYAsync(host, 160) : null;
+    if (pos?.isSuccess && pos.map === "山洞") {
+      const name = caveMap(c, host, pos);
+      if (!name) throw Error("同名山洞无法区分，请露出右侧地名或离开山洞后重试");
+      pos.map = name;
+    }
     const m = pos?.isSuccess && v.maps.mapData[pos.map];
     const ok = !!m && pos.x >= 0 && pos.x < m.width && pos.y >= 0 && pos.y < m.height;
     const info = { width: frame.width, height: frame.height, main, ok };
@@ -250,7 +289,6 @@ async function locate(c, host, io) {
       throw Error(
         main ? "地图或坐标未识别，请检查右侧遮挡及游戏视野" : "没有识别到主界面，请关闭弹窗并确认已登录",
       );
-    v.cursor = { map: pos.map, x: pos.x, y: pos.y };
     return info;
   } finally {
     host.freeze(false);
@@ -261,6 +299,8 @@ async function stable(c, host, io) {
   host.sleep(260);
   const b = await locate(c, host, io);
   if (a.map !== b.map || a.x !== b.x || a.y !== b.y) throw Error("角色仍在移动或画面不稳定，请停稳后重试");
+  // Do not let the first reading resolve its own ambiguous second frame.
+  c.v6.cursor = { map: b.map, x: b.x, y: b.y };
   return b;
 }
 async function collectionSample(c, host, area) {

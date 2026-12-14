@@ -3,9 +3,9 @@ const travel = 5 * 60_000;
 
 // Two fresh, agreeing frames before input. Animation, unreadable text and
 // an unexpected dialog are not permission to try a different button.
-async function stable(h, read, accept, message) {
+async function stable(h, read, accept, message, attempts = 7) {
   let previous;
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < attempts; i++) {
     if (i) h.sleep(280);
     const value = await read();
     if (!accept(value)) {
@@ -59,21 +59,31 @@ async function waitAndCollect(h, view, log, pending, now = Date.now) {
     savedUntil > now() + travel + 60_000
   )
     throw Error("运镖断点无效，请核对游戏内的运镖状态");
-  const active = (acceptReceipt = false) =>
+  const active = ({ acceptReceipt = false, afterTap = false } = {}) =>
     stable(
       h,
       () => view.status(acceptReceipt),
       (s) => ["ready", "running"].includes(s?.state) || (acceptReceipt && s?.state === "receipt"),
-      "请在洛阳 (33, 13) 保留万青山的派镖回执，或展开左侧运镖任务后从断点继续，未重复派出",
+      afterTap
+        ? "点击回执后未确认运镖进度，请核对万青山对话和左侧任务栏，再从断点继续，未重复派出"
+        : "请在洛阳 (33, 13) 保留万青山的派镖回执，或展开左侧运镖任务后从断点继续，未重复派出",
+      afterTap ? 16 : 7,
     );
-  // The user may already have dismissed the receipt. Only a confirming
-  // checkpoint may advance that dialog, once, and never pick another partner.
-  let state = await active(phase === "confirming");
+  // The first tap can finish rendering the text without closing the dialog.
+  // Require two fresh depot + NPC + receipt checks again before advancing it.
+  // A manual dismissal can go straight to running/ready at either check.
+  let state = await active({ acceptReceipt: phase === "confirming" });
   if (state.state === "receipt") {
-    log("已核对万青山的派镖回执");
+    log("已核对万青山的派镖回执，正在等待运镖任务出现");
     view.depart();
     h.sleep(1400);
-    state = await active();
+    state = await active({ acceptReceipt: true, afterTap: true });
+    if (state.state === "receipt") {
+      log("万青山的回执仍在，已再次核对，补点一次对话正文");
+      view.depart(true);
+      h.sleep(1400);
+      state = await active({ afterTap: true });
+    }
   }
   // Confirmation may predate the actual departure by minutes. Give the
   // first verified journey its full window, without extending running retries.

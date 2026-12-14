@@ -183,7 +183,7 @@ function escortView(c, h) {
     scroll: () => h.swipe(...point(194, 523), ...point(194, 188), 1100),
     select: (y) => h.click(point(178, 0)[0], y),
     confirm: (y) => h.click(point(489, 0)[0], y + Math.round(16 * panel.zoom * 1.2)),
-    depart: () => tap(d),
+    depart: (retry = false) => tap(retry ? d.行1 : d),
     open: () => tap(c.右侧.图标2),
     collect: () => tap(d.按钮1),
   };

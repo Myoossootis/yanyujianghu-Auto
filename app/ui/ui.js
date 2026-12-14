@@ -653,7 +653,7 @@ function device() {
     "</div>" +
     '<div class="preview" aria-live="polite">' +
     (launchText
-      ? icon("refresh") + "<strong>" + esc(launchText) + "</strong><small>启动后请在模拟器内登录</small>"
+      ? icon("refresh") + "<strong>" + esc(launchText) + "</strong><small>自动进入当前选区的已选角色</small>"
       : frame
         ? '<img alt="上次采集的画面" data-do="photo" title="' +
           frame.width +
@@ -678,7 +678,7 @@ function device() {
           "启动游戏",
           "play",
           "",
-          run ? "disabled" : 'title="打开当前方案对应的 MuMu 和烟雨江湖"',
+          run ? "disabled" : 'title="打开 MuMu 和烟雨江湖，自动进入已选角色"',
         )) +
     btn(
       "recognize",

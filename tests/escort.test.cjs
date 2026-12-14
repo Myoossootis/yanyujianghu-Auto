@@ -143,6 +143,31 @@ test("daytime reflections do not block the receipt, but real options, wrong text
   }
 });
 
+local("the follow-up receipt tap lands inside the shute text line, away from dialog options", () => {
+  const h = { getStorage() {}, setStorage() {}, click: (...args) => taps.push(args) };
+  const c = setup(h),
+    taps = [];
+  for (const width of [1280, 1600, 1920]) {
+    c.phone.setScreen({
+      width,
+      height: (width * 9) / 16,
+      left: 0,
+      right: 0,
+      top: 0,
+      bottom: 0,
+      densityDpi: 320,
+    });
+    const view = escortView(c, h);
+    const d = c.对话框;
+    view.depart();
+    view.depart(true);
+    assert.deepEqual(taps.splice(0), [
+      [d.centerX, d.centerY],
+      [d.行1.centerX, d.行1.centerY],
+    ]);
+    assert(d.行1.centerY < d.按钮1.y && d.行1.centerX !== d.centerX);
+  }
+});
 test("resuming a saved dispatch checks the cached guild even when automatic scans are enabled", () => {
   const state = initial(),
     p = state.profiles[0];
@@ -442,7 +467,51 @@ test("a manually dismissed receipt can transition to running despite an expired 
   assert.deepEqual(f.records, ["running", "claiming", "done"]);
   assert(f.now() >= arrival && f.now() < arrival + 20000);
 });
-test("a stuck receipt does not cause repeated taps or let an underway checkpoint advance it", async () => {
+test("a first tap that only reveals the receipt text allows one verified body tap, never a second dispatch", async () => {
+  const f = fixture();
+  const advance = f.view.depart,
+    status = f.view.status;
+  let taps = 0,
+    checks = 0;
+  f.view.status = (allow) => {
+    const result = status(allow);
+    if (result?.state === "receipt") checks++;
+    return result;
+  };
+  f.view.depart = (retry = false) => {
+    assert.equal(checks, 2);
+    checks = 0;
+    assert.equal(retry, taps++ === 1);
+    if (retry) advance();
+  };
+  await f.run();
+  assert.equal(taps, 2);
+  assert.deepEqual(f.calls, ["伙伴", "滑动", "选择", "派出", "发车", "打开", "领银"]);
+  assert.deepEqual(f.records, ["confirming", "running", "claiming", "done"]);
+});
+test("manual dismissal during the recheck and a slow tracker never cause a second tap", async () => {
+  const f = fixture(),
+    status = f.view.status;
+  let frames = 0;
+  f.view.status = (allow) => {
+    if (f.calls.includes("发车")) {
+      if (++frames === 1) return allow ? { state: "receipt" } : null;
+      if (frames < 11) return null;
+    }
+    return status(allow);
+  };
+  await f.run();
+  assert.deepEqual(f.calls, ["伙伴", "滑动", "选择", "派出", "发车", "打开", "领银"]);
+});
+test("an unexpected dialog after the first receipt tap stops with the confirming checkpoint intact", async () => {
+  const f = fixture(),
+    status = f.view.status;
+  f.view.status = (allow) => (f.calls.includes("发车") ? null : status(allow));
+  await assert.rejects(f.run(), /点击回执后未确认/);
+  assert.deepEqual(f.records, ["confirming"]);
+  assert.deepEqual(f.calls, ["伙伴", "滑动", "选择", "派出", "发车"]);
+});
+test("a stuck receipt is bounded to two taps and an underway checkpoint cannot advance it", async () => {
   for (const phase of ["confirming", "running"]) {
     const f = fixture();
     f.view.status = () => ({ state: "receipt" });
@@ -450,7 +519,7 @@ test("a stuck receipt does not cause repeated taps or let an underway checkpoint
       waitAndCollect(f.h, f.view, () => {}, { name: "乙", phase, until: 301000 }, f.now),
       /未重复派出/,
     );
-    assert.deepEqual(f.calls, phase === "confirming" ? ["发车"] : []);
+    assert.deepEqual(f.calls, phase === "confirming" ? ["发车", "发车"] : []);
     assert.deepEqual(f.records, []);
   }
 });
