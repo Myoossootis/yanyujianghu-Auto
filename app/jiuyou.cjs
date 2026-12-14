@@ -46,13 +46,14 @@ function ferryText(d, h) {
     )
   );
 }
-async function ferryButton(c, h) {
+async function ferryButton(c, h, returning = false) {
   return frame(h, async () => {
     const v = c.v6,
       d = c.对话框;
     if (!(await v.popup.isDialogOpenedAsync(h))) return null;
     const pos = await v.api.getMapXYAsync(h, 160);
-    if (!pos.isSuccess || pos.map !== "鬼市" || pos.x !== 3 || pos.y !== 7) return null;
+    const [x, y] = returning ? [5, 17] : [3, 7];
+    if (!pos.isSuccess || pos.map !== "鬼市" || pos.x !== x || pos.y !== y) return null;
     const original = await v.api.findImageAsync(h, "摆渡", c.ImageSet.DialogButton, d.按钮1, 60);
     return original || (ferryText(d, h) ? d.按钮1 : null);
   });
@@ -60,7 +61,7 @@ async function ferryButton(c, h) {
 
 // A shute cursor can be a prediction. Confirm position and UI together on
 // fresh frames, especially after changing maps or waiting for the boat.
-async function confirmPoint(c, h, io, map, x, y, label, verify) {
+async function confirmPoint(c, h, io, map, x, y, label, verify, context = "九幽") {
   const v = c.v6;
   let seen = 0,
     last;
@@ -88,7 +89,7 @@ async function confirmPoint(c, h, io, map, x, y, label, verify) {
               score: pos.mapNameScore,
             },
           });
-          io.log("九幽 · " + label + " · " + map + " (" + x + ", " + y + ")");
+          io.log(context + " · " + label + " · " + map + " (" + x + ", " + y + ")");
           return;
         }
       }
@@ -98,7 +99,7 @@ async function confirmPoint(c, h, io, map, x, y, label, verify) {
     }
   }
   const actual = last ? "，最后识别到" + last.map + " (" + last.x + ", " + last.y + ")" : "";
-  throw Error("九幽 · 未确认" + label + " " + map + " (" + x + ", " + y + ")" + actual);
+  throw Error(context + " · 未确认" + label + " " + map + " (" + x + ", " + y + ")" + actual);
 }
 
 async function jiuyou(c, h, io, start) {

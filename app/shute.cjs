@@ -44,6 +44,15 @@ function guardGhostMarket(code) {
     "await v6.go.toAsync(n,3,7);await v6.popup.openNpcDialogAsync(n);" +
     'await v6.api.clickButtonAndCheckAsync(n,对话框.按钮1);v6.cursor={map:"鬼市",x:5,y:17}';
   code = patchOnce(code, well, "if(window.jiuyou)await window.jiuyou.well();" + well, "鬼市水井");
+  const exit = 'else if(r=="鬼市"&&u=="洛阳")';
+  // Keep step 48's route selection and final map verification. The hook
+  // already waits for the load and checks the actual well coordinates.
+  code = patchOnce(
+    code,
+    exit,
+    'else if(r=="鬼市"&&u=="洛阳"&&window.leaveMarket){await window.leaveMarket();y=true;}' + exit,
+    "鬼市返程",
+  );
   return patchOnce(
     code,
     ferry,

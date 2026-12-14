@@ -8,6 +8,7 @@ const { withTaskOptions } = require("./task-options.cjs");
 const Dungeons = require("./ui/dungeons.js");
 const { weekly, scene } = require("./jiuyou-flow.cjs");
 const { chamber, chamberScreen, wen } = require("./chamber.cjs");
+const { leaveMarket } = require("./ghost-market.cjs");
 const Schedule = require("./ui/schedule.js");
 const { crop, changedPixels, mask, shape, matches, offset } = require("./ink.cjs");
 function createHost(io) {
@@ -226,6 +227,7 @@ function configure(c, host, profile, frame, io) {
   };
   c.checkPurchase = (exec, _, action, item, balance, unitPrice) =>
     checkPurchase(c, host, exec, action, item, balance, unitPrice);
+  c.leaveMarket = () => leaveMarket(c, host, io);
   c.beginRound = (name, used, total) => {
     if (host.rpc("round", { name, used, total }) !== true) host.stop("无法保存本轮进度，已停止");
   };
