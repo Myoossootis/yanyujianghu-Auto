@@ -648,6 +648,39 @@ test("a failed launch restores the game button and keeps the existing plan", asy
   assert.match(node("#device").innerHTML, /data-do="launch"/);
   assert.deepEqual(saved(), original);
 });
+test("the home device picker switches only the selected plan and clears its stale preview", async () => {
+  const { ui, node, saved, finish } = await viewModel();
+  ui.event({ type: "frame", url: "old-frame" });
+  assert.match(node("#device").innerHTML, /data-do="discover"/);
+  const discovery = ui.action("discover");
+  finish();
+  await discovery;
+  assert.match(node("#modal").innerHTML, /port:16416/);
+  assert.equal(saved().profiles[0].port, 16384);
+  const queue = structuredClone(saved().profiles[0].queue);
+  await ui.action("port:16416");
+  assert.equal(saved().profiles[0].port, 16416);
+  assert.equal(saved().profiles[0].scheduled, false);
+  assert.equal(saved().profiles[1].port, 16384);
+  assert.deepEqual(saved().profiles[0].queue, queue);
+  assert.doesNotMatch(node("#device").innerHTML, /old-frame/);
+});
+test("launch mismatch presents Android versions and disallows ambiguous ports without changing the plan", async () => {
+  const { ui, node, saved } = await viewModel([], [], () => ({
+    instances: [
+      { name: "MuMu", version: "15.0", port: 16416 },
+      { name: "A", port: 16448 },
+      { name: "B", port: 16448 },
+    ],
+  }));
+  await ui.action("launch");
+  const html = node("#modal").innerHTML;
+  assert.match(html, /16384.*安卓 15.0.*port:16416.*端口冲突/s);
+  assert.doesNotMatch(html, /port:16448/);
+  await ui.action("dismiss");
+  assert.equal(saved().profiles[0].port, 16384);
+  assert.equal(saved().profiles[0].scheduled, true);
+});
 test("delayed discovery must not replace an active input confirmation", async () => {
   const { ui, finish, node } = await viewModel();
   await ui.action("view:tune");

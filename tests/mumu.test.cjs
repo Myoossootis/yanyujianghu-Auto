@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { players, launchGame } = require("../app/mumu.cjs");
+const { players, launchGame, configuredPort } = require("../app/mumu.cjs");
 const { Device, gamePackage } = require("../app/adb.cjs");
 
 const plan = { port: 16416, channel: "TapTap" };
@@ -20,6 +20,25 @@ test("MuMu single, multi and stopped players use the actual ADB mapping", () => 
   assert.deepEqual(players({ index: "../1" }, fallback), []);
   assert.deepEqual(players({ ...stopped, is_android_started: true }, fallback), []);
   assert.deepEqual(players({ ...stopped, index: "22" }, fallback), []);
+});
+
+test("Android 15 uses its own stopped mapping, never a leftover Android 12 directory", () => {
+  const files = {
+    readdirSync: () => ["MuMuPlayer-12.0-1", "MuMuPlayer-15.0-1", "MuMuPlayer-15.0-11"],
+    readFileSync: (file) => {
+      const host_port = file.includes("MuMuPlayer-15.0-1") ? 16416 : 16384;
+      return JSON.stringify({ vm: { nat: { port_forward: { adb: { host_port } } } } });
+    },
+  };
+  const port = (i, version) => configuredPort("root", i, version, files);
+  const row = { index: "1", android_version: "15.0", is_android_started: false, name: "B" };
+  assert.deepEqual(players({ 1: row }, port), [{ ...cold, version: "15.0", name: "B" }]);
+  assert.equal(port(1, "12.0"), 16384);
+  assert.equal(port(1), null);
+  assert.equal(port(1, "13.0"), null);
+  assert.equal(port(1, "../15.0"), null);
+  files.readdirSync = () => ["MuMuPlayer-15.0-1"];
+  assert.equal(port(1), 16416);
 });
 
 function scenario(lists, screens, profile = plan) {
@@ -82,6 +101,11 @@ test("no fallback to a different port, duplicate entry, unknown channel or missi
     await assert.rejects(f.run(), /端口|渠道/);
     assert.deepEqual(f.actions, []);
   }
+});
+test("a removed instance returns fresh replacement choices without launching on a different port", async () => {
+  const f = scenario([[ready]], [], { ...plan, port: 16384 });
+  await assert.rejects(f.run(), { instances: [ready] });
+  assert.deepEqual(f.actions, []);
 });
 test("a changed port during boot stops before opening a game", async () => {
   const f = scenario([[cold], [{ ...ready, port: 16666 }]], ["installed"]);

@@ -972,6 +972,11 @@ module.exports = async function testDesktop(win) {
   );
   if (scene === "smoke") {
     await shot();
+    await ready('#device [data-do="discover"]:enabled');
+    await run(() => choosePlayer([{ name: "MuMu安卓设备-1", port: 16416, version: "15.0" }]));
+    await ready('#modal[open] [data-do="port:16416"]');
+    await click("port:16416");
+    assert.match(await run(() => document.querySelector("#device").innerText), /:16416/);
     const actions = await run(() =>
       [...document.querySelectorAll(".deviceActions button")].map((el) => ({
         label: el.innerText.trim(),

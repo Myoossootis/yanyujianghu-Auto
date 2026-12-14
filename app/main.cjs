@@ -112,7 +112,11 @@ async function pollVitals() {
     await device.check();
     if (session || p !== profile()) return;
     const shot = await device.frame();
-    if (!session && !launching && p === profile() && showVitals(shot, p)) preview(shot, undefined, true);
+    // The server picker and loading screens have no character HUD. Verify
+    // focus again before showing an unrecognised frame from an idle poll.
+    if (session || launching || p !== profile()) return;
+    if (!showVitals(shot, p)) await device.check();
+    if (!session && !launching && p === profile()) preview(shot, undefined, true);
   } catch {
     // MuMu may be closed or showing another app. Leave the dated sample in place.
   } finally {
@@ -148,6 +152,7 @@ async function openGame() {
   } catch (err) {
     if (controller.signal.aborted) return "已停止等待，已打开的窗口会保留";
     log("启动游戏 · " + err.message, "error");
+    if (err.instances) return { instances: err.instances };
     throw err;
   } finally {
     launching = null;

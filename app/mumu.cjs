@@ -12,15 +12,22 @@ function installation() {
     ),
   );
   const root = roots.find((dir) => fs.existsSync(path.join(dir, "nx_main", "MuMuManager.exe")));
-  if (!root) throw Error("未找到 MuMu 12，请检查模拟器安装位置");
+  if (!root) throw Error("未找到 MuMu，请检查模拟器安装位置");
   return root;
 }
-function configuredPort(root, index) {
+function configuredPort(root, index, version, files = fs) {
   // A stopped instance may omit adb_port. Use its own persisted ADB mapping,
   // never assume that a particular port belongs to the first player.
-  const file = path.join(root, "vms", "MuMuPlayer-12.0-" + index, "configs", "vm_config.json");
+  const base = path.join(root, "vms");
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")).vm.nat.port_forward.adb.host_port;
+    const matches = files.readdirSync(base).filter((name) => {
+      const match = /^MuMuPlayer-(\d+\.\d+)-(\d+)$/.exec(name);
+      return match && Number(match[2]) === index && (!version || match[1] === version);
+    });
+    if (matches.length !== 1) return null;
+    const file = path.join(base, matches[0], "configs", "vm_config.json");
+    return JSON.parse(files.readFileSync(file, "utf8").replace(/^\uFEFF/, "")).vm.nat.port_forward.adb
+      .host_port;
   } catch {
     return null;
   }
@@ -32,13 +39,15 @@ function players(data, fallback) {
     const index = Number(row.index);
     if (!Number.isSafeInteger(index)) return [];
     const ready = row.is_android_started === true;
-    const port = Number(row.adb_port) || (!ready && Number(fallback(index)));
+    const version = row.android_version;
+    const port = Number(row.adb_port) || (!ready && Number(fallback(index, version)));
     if (!Number.isInteger(port) || port < 1024 || port > 65535) return [];
     return [
       {
         index,
         port,
         name: row.name || "MuMu " + index,
+        ...(/^\d+\.\d+$/.test(version) ? { version } : {}),
         ready,
         running: ready || row.is_process_started === true,
       },
@@ -66,7 +75,8 @@ function manager(signal) {
     }
   }
   return {
-    list: async () => players(await command(["info", "-v", "all"]), (index) => configuredPort(root, index)),
+    list: async () =>
+      players(await command(["info", "-v", "all"]), (index, version) => configuredPort(root, index, version)),
     control: (index, ...args) => command(["control", "-v", String(index), ...args]),
   };
 }
@@ -90,7 +100,11 @@ async function launchGame(p, progress, signal, options = {}) {
   signal?.throwIfAborted();
   const list = await api.list();
   const matches = list.filter((row) => row.port === p.port);
-  if (matches.length !== 1) throw Error("端口 " + p.port + " 未对应唯一 MuMu 实例，请在方案设置中查找实例");
+  if (matches.length !== 1) {
+    const error = Error("端口 " + p.port + " 未对应唯一 MuMu 实例，请重新选择实例");
+    if (list.length) error.instances = list;
+    throw error;
+  }
   const target = matches[0];
   const end = now() + 120000;
   signal?.throwIfAborted();
@@ -130,4 +144,4 @@ async function launchGame(p, progress, signal, options = {}) {
   }
   throw Error(opened ? "尚未检测到游戏画面，请检查 MuMu 窗口" : "MuMu 连接超时，请检查本地 ADB");
 }
-module.exports = { discover, launchGame, players };
+module.exports = { discover, launchGame, players, configuredPort };

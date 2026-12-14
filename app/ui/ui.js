@@ -601,13 +601,50 @@ function refreshTimes() {
     $("#recoveryText").textContent = recovery(vitals.values.energy);
 }
 window.setInterval?.(refreshTimes, 1000);
+function choosePlayer(list) {
+  if (!list.length) return notify("未找到 MuMu 实例，可在方案设置中手动填写端口");
+  const current = list.filter((x) => x.port === p().port);
+  const hint =
+    current.length === 1
+      ? "当前方案使用端口 " + p().port
+      : "端口 " + p().port + " 无法匹配唯一实例，请重新选择。";
+  show(
+    "选择 MuMu 实例",
+    "<p>" +
+      hint +
+      "</p>" +
+      list
+        .map((x) => {
+          const duplicate = list.filter((row) => row.port === x.port).length > 1;
+          return (
+            '<div class="field"><span>' +
+            esc(x.name) +
+            (x.version ? " · 安卓 " + esc(x.version) : "") +
+            (x.ready === false ? (x.running ? " · 启动中" : " · 未启动") : "") +
+            "</span>" +
+            (duplicate
+              ? tag("端口冲突 " + x.port, "idle")
+              : x.port === p().port
+                ? tag("当前 " + x.port)
+                : btn("port:" + x.port, "端口 " + x.port, "device")) +
+            "</div>"
+          );
+        })
+        .join(""),
+    "",
+  );
+}
 function device() {
   if (!$("#device")) return;
   const loc = locationInfo;
   const busy = run || launchText;
   const label = launchText ? "启动中" : frame ? (run ? "接收画面" : "上次画面") : run ? "连接中" : "未连接";
   $("#device").innerHTML =
-    '<div class="bar"><div class="title"><h2>MuMu 12</h2><small>:' +
+    '<div class="bar"><div class="title"><h2><button class="player" data-do="discover" title="切换 MuMu 实例" ' +
+    (busy ? "disabled" : "") +
+    ">MuMu" +
+    icon("down") +
+    "</button></h2><small>:" +
     p().port +
     " · " +
     esc(p().channel === "TapTap" ? "TapTap" : "yuedong") +
@@ -2464,18 +2501,20 @@ async function action(cmd) {
   if (k === "cancelLaunch") return request("cancelLaunch");
   if (
     launchText &&
-    (["launch", "new", "start", "retry", "recognize", "inspect"].includes(k) ||
+    (["launch", "discover", "port", "new", "start", "retry", "recognize", "inspect"].includes(k) ||
       (k === "view" && s === "tune"))
   )
     return notify("正在启动游戏，请稍候");
   if (k === "launch" && !run) {
+    discovery++;
     launchText = "正在查找模拟器";
     header();
     queue();
     device();
     try {
       const message = await request("launch");
-      if (!modal.open) notify(message);
+      if (!modal.open && !run && view === "home" && message?.instances) choosePlayer(message.instances);
+      else if (!modal.open && typeof message === "string") notify(message);
     } finally {
       launchText = "";
       header();
@@ -2591,9 +2630,16 @@ async function action(cmd) {
   if (k === "discover") {
     notify("正在读取 MuMu 实例…");
     const id = state.active;
+    const origin = view;
     const ticket = ++discovery;
     const expired = () =>
-      ticket !== discovery || id !== state.active || run || ask || modal.open || view !== "tune";
+      ticket !== discovery ||
+      id !== state.active ||
+      run ||
+      launchText ||
+      ask ||
+      modal.open ||
+      view !== origin;
     let list;
     try {
       list = await request("discover");
@@ -2602,21 +2648,7 @@ async function action(cmd) {
       throw err;
     }
     if (expired()) return;
-    if (!list.length) return notify("未找到 MuMu 实例，可手动填写端口");
-    return show(
-      "选择 MuMu 实例",
-      list
-        .map(
-          (x) =>
-            '<div class="field">' +
-            esc(x.name) +
-            (x.ready === false ? (x.running ? " · 启动中" : " · 未启动") : "") +
-            btn("port:" + x.port, "端口 " + x.port, "device") +
-            "</div>",
-        )
-        .join(""),
-      "",
-    );
+    return choosePlayer(list);
   }
   if (k === "edit") return edit(def(q[i].name), i);
   if (k === "add") return edit(tasks[i]);

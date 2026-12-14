@@ -374,6 +374,13 @@ header {
 .title {
   gap: 8px;
 }
+button.player {
+  gap: 3px;
+  padding: 3px 5px;
+  margin: -3px -5px;
+  border: 0;
+  color: var(--green);
+}
 .queue {
   padding: 0 18px;
   flex: 1;
